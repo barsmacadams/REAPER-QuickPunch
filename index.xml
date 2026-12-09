@@ -51,7 +51,7 @@ To include Input FX in the pre-record buffer, enable Input Monitoring on the tra
         <source platform="linux64" file="reaper_quickpunch-x86_64.so">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/linux/reaper_quickpunch-x86_64.so</source>
       </version>
     </reapack>
-    <reapack name="REAPER LiveWaveScale" type="extension" desc="Pro Tools style live recording waveform scaling (Options toggle)">
+    <reapack name="REAPER LiveWaveScale" type="extension" desc="REAPER LiveWaveScale (Pro Tools style live recording waveform scaling)">
       <metadata>
         <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
 {\pard \ql \f0 \sa180 \li0 \fi0 {\b REAPER LiveWaveScale} — Pro Tools style live recording waveform scaling\line\line
