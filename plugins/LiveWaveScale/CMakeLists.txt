@@ -22,7 +22,7 @@ elseif(WIN32)
     src/main.cpp
     src/wave_overlay_win.cpp
   )
-  target_link_libraries(reaper_livewavescale PRIVATE user32 gdi32)
+  target_link_libraries(reaper_livewavescale PRIVATE user32 gdi32 gdiplus)
   set_target_properties(reaper_livewavescale PROPERTIES
     PREFIX ""
     OUTPUT_NAME "reaper_livewavescale-x64"

@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 
 #include "reaper_plugin.h"
+#include "../src/wave_overlay.h"
 
 static int g_nextCmd = 50000;
 static int g_cmdToggle = 0;
@@ -85,6 +86,11 @@ static void* mockGetFunc(const char* name) {
 }
 
 int main() {
+  assert(WaveOverlay_ResolveRecordStart(100.10, 100.0) == 100.0);
+  assert(WaveOverlay_ResolveRecordStart(100.10, 10.0) == 100.10);
+  assert(WaveOverlay_ResolveRecordStart(-1.0, 25.0) == 25.0);
+  assert(WaveOverlay_ResolveRecordStart(-1.0, -1.0) == 0.0);
+
   void* h = dlopen("../macos/reaper_livewavescale.dylib", RTLD_NOW);
   assert(h != nullptr);
   auto entry = (int (*)(REAPER_PLUGIN_HINSTANCE, reaper_plugin_info_t*))dlsym(h, "ReaperPluginEntry");
@@ -103,6 +109,6 @@ int main() {
 
   entry(nullptr, nullptr);
   dlclose(h);
-  printf("LiveWaveScale Test (dlopen + ReaperPluginEntry + Toggle): PASSED\n");
+  printf("LiveWaveScale Test (record start + dlopen + ReaperPluginEntry + Toggle): PASSED\n");
   return 0;
 }

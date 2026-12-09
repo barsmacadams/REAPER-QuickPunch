@@ -192,7 +192,19 @@ static double getProjectPeakGain() {
   if (tracks.empty()) return;
 
   double recT0 = g_recStartPos;
-  double recT1 = g_bins.back().t1;
+  double nativeCursorTime = g_bins.back().t1;
+  if (GetPlayPosition) {
+    nativeCursorTime = GetPlayPosition();
+    if (GetOutputLatency) nativeCursorTime -= std::max(0.0, GetOutputLatency());
+  }
+  if (!std::isfinite(nativeCursorTime)) nativeCursorTime = g_bins.back().t1;
+
+  // Do not paint over REAPER's own cursor. The peak timeline is calibrated for
+  // recorded audio and can run ahead of the on-screen recording cursor, so it
+  // must not define the overlay's right edge on its own.
+  double cursorMargin = 2.0 / pxPerSec;
+  double recT1 = std::min(g_bins.back().t1, nativeCursorTime - cursorMargin);
+  recT1 = std::max(recT0, recT1);
   int xStart = (int)std::floor((recT0 - viewStart) * pxPerSec);
   int xEnd = (int)std::ceil((recT1 - viewStart) * pxPerSec);
   xStart = std::max(0, xStart);
@@ -213,26 +225,57 @@ static double getProjectPeakGain() {
     CGContextSetRGBFillColor(ctx, 0.25, 0.10, 0.22, 0.92);
     CGContextFillRect(ctx, CGRectMake(xStart, topY, (CGFloat)(xEnd - xStart + 1), laneH));
 
+    // Aggregate peaks per physical pixel, then smooth only the loud envelope.
+    // The near-zero line is drawn separately without antialiasing below.
     CGContextSetShouldAntialias(ctx, true);
     CGContextSetAllowsAntialiasing(ctx, true);
 
     CGFloat midY = topY + laneH * 0.5;
     CGFloat halfH = laneH * 0.48;
+    CGFloat scale = std::max<CGFloat>(1.0, [[self window] backingScaleFactor]);
+    CGFloat pixelW = 1.0 / scale;
 
     double effGain = peakGain * tr.vol;
     std::vector<CGPoint> topPts;
     std::vector<CGPoint> botPts;
-    size_t estPts = (size_t)((xEnd - xStart + 1) * 2 + 4);
-    topPts.reserve(estPts);
-    botPts.reserve(estPts);
+    int firstPixel = (int)std::floor((CGFloat)xStart * scale);
+    int endPixel = (int)std::ceil(((CGFloat)xEnd + 1.0) * scale);
+    size_t pointCap = (size_t)std::max(0, endPixel - firstPixel);
+    topPts.reserve(pointCap);
+    botPts.reserve(pointCap);
+
+    CGContextSetRGBFillColor(ctx, 0.94, 0.94, 0.94, 0.94);
+    auto flushEnvelope = [&]() {
+      if (topPts.size() == 1) {
+        CGFloat y0 = std::min(topPts[0].y, botPts[0].y);
+        CGFloat y1 = std::max(topPts[0].y, botPts[0].y);
+        if (y1 > y0) {
+          CGContextFillRect(ctx, CGRectMake(topPts[0].x, y0, pixelW, y1 - y0));
+        }
+      } else if (topPts.size() > 1) {
+        CGContextBeginPath(ctx);
+        CGContextMoveToPoint(ctx, topPts[0].x, topPts[0].y);
+        for (size_t k = 1; k < topPts.size(); ++k) {
+          CGContextAddLineToPoint(ctx, topPts[k].x, topPts[k].y);
+        }
+        for (size_t k = botPts.size(); k-- > 0;) {
+          CGContextAddLineToPoint(ctx, botPts[k].x, botPts[k].y);
+        }
+        CGContextClosePath(ctx);
+        CGContextFillPath(ctx);
+      }
+      topPts.clear();
+      botPts.clear();
+    };
 
     size_t binIdx = 0;
-    const double stepPx = 0.5;
-    for (double px = (double)xStart; px <= (double)xEnd + 0.25; px += stepPx) {
+    for (int xPixel = firstPixel; xPixel < endPixel; ++xPixel) {
+      double px = xPixel / scale;
       double tPx0 = viewStart + px / pxPerSec;
-      double tPx1 = viewStart + (px + stepPx) / pxPerSec;
+      double tPx1 = viewStart + (px + pixelW) / pxPerSec;
 
-      while (binIdx < g_bins.size() && g_bins[binIdx].t1 < tPx0) {
+      // Only use bins with real overlap; touching a pixel boundary is not enough.
+      while (binIdx < g_bins.size() && g_bins[binIdx].t1 <= tPx0) {
         ++binIdx;
       }
 
@@ -240,7 +283,7 @@ static double getProjectPeakGain() {
       float pkMax = 0.0f;
       bool hasSample = false;
       size_t j = binIdx;
-      while (j < g_bins.size() && g_bins[j].t0 <= tPx1) {
+      while (j < g_bins.size() && g_bins[j].t0 < tPx1) {
         for (int c = 0; c < tr.chCount; ++c) {
           float mn = g_bins[j].minV[tr.ch0 + c];
           float mx = g_bins[j].maxV[tr.ch0 + c];
@@ -256,36 +299,33 @@ static double getProjectPeakGain() {
         ++j;
       }
 
-      if (!hasSample) continue;
+      // Never bridge missing audio with a diagonal line.
+      if (!hasSample) {
+        flushEnvelope();
+        continue;
+      }
 
       double lo = std::max(-1.0, std::min(1.0, (double)pkMin * effGain));
       double hi = std::max(-1.0, std::min(1.0, (double)pkMax * effGain));
-
       CGFloat yTop = midY - (CGFloat)hi * halfH;
       CGFloat yBot = midY - (CGFloat)lo * halfH;
-      if (yBot - yTop < 0.75) {
-        yTop = midY - 0.375;
-        yBot = midY + 0.375;
+      if (yBot - yTop < pixelW) {
+        yTop = midY;
+        yBot = midY;
       }
 
-      CGFloat cx = (CGFloat)px;
+      CGFloat cx = (CGFloat)xPixel * pixelW;
       topPts.push_back(CGPointMake(cx, yTop));
       botPts.push_back(CGPointMake(cx, yBot));
     }
+    flushEnvelope();
 
-    if (!topPts.empty()) {
-      CGContextSetRGBFillColor(ctx, 0.94, 0.94, 0.94, 0.94);
-      CGContextBeginPath(ctx);
-      CGContextMoveToPoint(ctx, topPts[0].x, topPts[0].y);
-      for (size_t k = 1; k < topPts.size(); ++k) {
-        CGContextAddLineToPoint(ctx, topPts[k].x, topPts[k].y);
-      }
-      for (size_t k = botPts.size(); k-- > 0;) {
-        CGContextAddLineToPoint(ctx, botPts[k].x, botPts[k].y);
-      }
-      CGContextClosePath(ctx);
-      CGContextFillPath(ctx);
-    }
+    // A solid one-pixel baseline is stable on both Retina and non-Retina displays.
+    CGContextSetShouldAntialias(ctx, false);
+    CGContextSetAllowsAntialiasing(ctx, false);
+    CGFloat baselineY = std::lround(midY * scale) * pixelW;
+    CGContextFillRect(ctx, CGRectMake(xStart, baselineY,
+        (CGFloat)(xEnd - xStart + 1), pixelW));
 
     CGContextRestoreGState(ctx);
   }
@@ -371,7 +411,8 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
     g_bins.clear();
     g_pendingCalib = false;
     g_ringRead = g_ringWrite.load(std::memory_order_acquire);
-    g_recStartPos = (playPos >= 0.0) ? playPos : (GetCursorPosition ? GetCursorPosition() : 0.0);
+    double editPos = GetCursorPosition ? GetCursorPosition() : -1.0;
+    g_recStartPos = WaveOverlay_ResolveRecordStart(playPos, editPos);
     double outLat = GetOutputLatency ? GetOutputLatency() : 0.0;
     if (g_lastOutLat < 0.0 || std::abs(outLat - g_lastOutLat) > 0.001) {
       g_lastOutLat = outLat;

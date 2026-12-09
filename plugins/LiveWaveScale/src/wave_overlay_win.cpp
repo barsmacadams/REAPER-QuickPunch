@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include <windows.h>
+#include <gdiplus.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -56,6 +57,17 @@ static int g_calibChCount = 1;
 static HWND g_overlayHwnd = nullptr;
 static HWND g_attachedTrackView = nullptr;
 static bool g_classRegistered = false;
+static ULONG_PTR g_gdiplusToken = 0;
+
+static bool ensureGdiplusStarted() {
+  if (g_gdiplusToken) return true;
+
+  Gdiplus::GdiplusStartupInput input;
+  ULONG_PTR token = 0;
+  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return false;
+  g_gdiplusToken = token;
+  return true;
+}
 
 static HWND findTrackViewHwnd(HWND parent) {
   if (!parent) return nullptr;
@@ -164,7 +176,18 @@ static void paintOverlay(HWND hwnd) {
   }
 
   double recT0 = g_recStartPos;
-  double recT1 = g_bins.back().t1;
+  double nativeCursorTime = g_bins.back().t1;
+  if (GetPlayPosition) {
+    nativeCursorTime = GetPlayPosition();
+    if (GetOutputLatency) nativeCursorTime -= std::max(0.0, GetOutputLatency());
+  }
+  if (!std::isfinite(nativeCursorTime)) nativeCursorTime = g_bins.back().t1;
+
+  // Keep the overlay behind REAPER's native recording cursor. These are already
+  // client device pixels, so the margin must not receive additional DPI scaling.
+  double cursorMargin = 2.0 / pxPerSec;
+  double recT1 = std::min(g_bins.back().t1, nativeCursorTime - cursorMargin);
+  recT1 = std::max(recT0, recT1);
   int xStart = std::max(0, (int)std::floor((recT0 - viewStart) * pxPerSec));
   int xEnd = std::min(w - 1, (int)std::ceil((recT1 - viewStart) * pxPerSec));
   if (xEnd < xStart) {
@@ -172,70 +195,113 @@ static void paintOverlay(HWND hwnd) {
     return;
   }
 
-  HBRUSH bgBrush = CreateSolidBrush(RGB(64, 26, 56));
-  HBRUSH waveBrush = CreateSolidBrush(RGB(240, 240, 240));
-  HPEN nullPen = (HPEN)GetStockObject(NULL_PEN);
-  HGDIOBJ oldPen = SelectObject(hdc, nullPen);
+  if (!ensureGdiplusStarted()) {
+    EndPaint(hwnd, &ps);
+    return;
+  }
 
-  for (const auto& tr : tracks) {
-    int topY = (int)tr.y + 2;
-    int laneH = (int)tr.h - 4;
-    if (laneH < 4) continue;
+  // Keep all GDI+ objects in a scope so they release the paint HDC before
+  // EndPaint. Source-over blends antialiased edges with the existing background.
+  {
+    Gdiplus::Graphics graphics(hdc);
+    if (graphics.GetLastStatus() == Gdiplus::Ok) {
+      graphics.SetPageUnit(Gdiplus::UnitPixel);
+      graphics.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+      Gdiplus::SolidBrush bgBrush(Gdiplus::Color(255, 64, 26, 56));
+      Gdiplus::SolidBrush waveBrush(Gdiplus::Color(255, 240, 240, 240));
 
-    RECT laneRc{xStart, topY, xEnd + 1, topY + laneH};
-    FillRect(hdc, &laneRc, bgBrush);
+      for (const auto& tr : tracks) {
+        int topY = (int)tr.y + 2;
+        int laneH = (int)tr.h - 4;
+        if (laneH < 4) continue;
 
-    double midY = (double)topY + laneH * 0.5;
-    double halfH = laneH * 0.48;
-    double effGain = peakGain * tr.vol;
+        Gdiplus::Rect laneRect(xStart, topY, xEnd - xStart + 1, laneH);
+        Gdiplus::GraphicsState savedState = graphics.Save();
+        graphics.SetClip(laneRect, Gdiplus::CombineModeIntersect);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        graphics.FillRectangle(&bgBrush, laneRect);
 
-    std::vector<POINT> polyTop;
-    std::vector<POINT> polyBot;
-    size_t binIdx = 0;
-    for (int px = xStart; px <= xEnd; ++px) {
-      double tPx0 = viewStart + (double)px / pxPerSec;
-      double tPx1 = viewStart + (double)(px + 1) / pxPerSec;
-      while (binIdx < g_bins.size() && g_bins[binIdx].t1 < tPx0) ++binIdx;
+        double midY = (double)topY + laneH * 0.5;
+        double halfH = laneH * 0.48;
+        double effGain = peakGain * tr.vol;
 
-      float pkMin = 0.0f, pkMax = 0.0f;
-      bool hasSample = false;
-      size_t j = binIdx;
-      while (j < g_bins.size() && g_bins[j].t0 <= tPx1) {
-        for (int c = 0; c < tr.chCount; ++c) {
-          float mn = g_bins[j].minV[tr.ch0 + c];
-          float mx = g_bins[j].maxV[tr.ch0 + c];
-          if (!hasSample) { pkMin = mn; pkMax = mx; hasSample = true; }
-          else {
-            if (mn < pkMin) pkMin = mn;
-            if (mx > pkMax) pkMax = mx;
+        std::vector<Gdiplus::PointF> topPts;
+        std::vector<Gdiplus::PointF> botPts;
+        topPts.reserve((size_t)(xEnd - xStart + 1));
+        botPts.reserve((size_t)(xEnd - xStart + 1));
+
+        auto flushEnvelope = [&]() {
+          if (topPts.size() == 1) {
+            Gdiplus::REAL y0 = std::min(topPts[0].Y, botPts[0].Y);
+            Gdiplus::REAL y1 = std::max(topPts[0].Y, botPts[0].Y);
+            if (y1 > y0) {
+              graphics.FillRectangle(&waveBrush,
+                  Gdiplus::RectF(topPts[0].X, y0, 1.0f, y1 - y0));
+            }
+          } else if (topPts.size() > 1) {
+            std::vector<Gdiplus::PointF> polygon;
+            polygon.reserve(topPts.size() + botPts.size());
+            for (const auto& pt : topPts) polygon.push_back(pt);
+            for (size_t k = botPts.size(); k-- > 0;) polygon.push_back(botPts[k]);
+            graphics.FillPolygon(&waveBrush, polygon.data(), (INT)polygon.size(),
+                Gdiplus::FillModeAlternate);
           }
-        }
-        ++j;
-      }
-      if (!hasSample) continue;
-      double lo = std::max(-1.0, std::min(1.0, (double)pkMin * effGain));
-      double hi = std::max(-1.0, std::min(1.0, (double)pkMax * effGain));
-      int yTop = (int)std::round(midY - hi * halfH);
-      int yBot = (int)std::round(midY - lo * halfH);
-      if (yBot <= yTop) { yTop = (int)midY; yBot = (int)midY + 1; }
-      polyTop.push_back(POINT{px, yTop});
-      polyBot.push_back(POINT{px, yBot});
-    }
+          topPts.clear();
+          botPts.clear();
+        };
 
-    if (!polyTop.empty()) {
-      std::vector<POINT> poly;
-      poly.reserve(polyTop.size() + polyBot.size());
-      for (const auto& pt : polyTop) poly.push_back(pt);
-      for (size_t k = polyBot.size(); k-- > 0;) poly.push_back(polyBot[k]);
-      HGDIOBJ oldBrush = SelectObject(hdc, waveBrush);
-      Polygon(hdc, poly.data(), (int)poly.size());
-      SelectObject(hdc, oldBrush);
+        size_t binIdx = 0;
+        for (int px = xStart; px <= xEnd; ++px) {
+          double tPx0 = viewStart + (double)px / pxPerSec;
+          double tPx1 = viewStart + (double)(px + 1) / pxPerSec;
+
+          // Touching a pixel boundary is not real overlap.
+          while (binIdx < g_bins.size() && g_bins[binIdx].t1 <= tPx0) ++binIdx;
+
+          float pkMin = 0.0f, pkMax = 0.0f;
+          bool hasSample = false;
+          size_t j = binIdx;
+          while (j < g_bins.size() && g_bins[j].t0 < tPx1) {
+            for (int c = 0; c < tr.chCount; ++c) {
+              float mn = g_bins[j].minV[tr.ch0 + c];
+              float mx = g_bins[j].maxV[tr.ch0 + c];
+              if (!hasSample) { pkMin = mn; pkMax = mx; hasSample = true; }
+              else {
+                if (mn < pkMin) pkMin = mn;
+                if (mx > pkMax) pkMax = mx;
+              }
+            }
+            ++j;
+          }
+
+          // Flush disjoint runs instead of drawing a diagonal over missing data.
+          if (!hasSample) {
+            flushEnvelope();
+            continue;
+          }
+
+          double lo = std::max(-1.0, std::min(1.0, (double)pkMin * effGain));
+          double hi = std::max(-1.0, std::min(1.0, (double)pkMax * effGain));
+          double yTop = midY - hi * halfH;
+          double yBot = midY - lo * halfH;
+          if (yBot - yTop < 1.0) {
+            yTop = midY;
+            yBot = midY;
+          }
+          topPts.push_back(Gdiplus::PointF((Gdiplus::REAL)px, (Gdiplus::REAL)yTop));
+          botPts.push_back(Gdiplus::PointF((Gdiplus::REAL)px, (Gdiplus::REAL)yBot));
+        }
+        flushEnvelope();
+
+        // Draw the near-zero reference separately as exactly one device pixel.
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+        int baselineY = (int)std::lround(midY);
+        graphics.FillRectangle(&waveBrush, xStart, baselineY, xEnd - xStart + 1, 1);
+        graphics.Restore(savedState);
+      }
     }
   }
 
-  SelectObject(hdc, oldPen);
-  DeleteObject(bgBrush);
-  DeleteObject(waveBrush);
   EndPaint(hwnd, &ps);
 }
 
@@ -256,7 +322,7 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 static void ensureOverlayAttached() {
   if (!GetMainHwnd) return;
   HWND tv = findTrackViewHwnd(GetMainHwnd());
-  if (!tv) return;
+  if (!tv || !ensureGdiplusStarted()) return;
 
   RECT rc{};
   GetClientRect(tv, &rc);
@@ -339,7 +405,8 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
     g_bins.clear();
     g_pendingCalib = false;
     g_ringRead = g_ringWrite.load(std::memory_order_acquire);
-    g_recStartPos = (playPos >= 0.0) ? playPos : (GetCursorPosition ? GetCursorPosition() : 0.0);
+    double editPos = GetCursorPosition ? GetCursorPosition() : -1.0;
+    g_recStartPos = WaveOverlay_ResolveRecordStart(playPos, editPos);
     double outLat = GetOutputLatency ? GetOutputLatency() : 0.0;
     if (g_lastOutLat < 0.0 || std::abs(outLat - g_lastOutLat) > 0.001) {
       g_lastOutLat = outLat;
@@ -515,4 +582,8 @@ void WaveOverlay_Shutdown() {
     g_overlayHwnd = nullptr;
   }
   g_attachedTrackView = nullptr;
+  if (g_gdiplusToken) {
+    Gdiplus::GdiplusShutdown(g_gdiplusToken);
+    g_gdiplusToken = 0;
+  }
 }

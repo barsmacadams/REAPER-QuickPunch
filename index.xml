@@ -6,6 +6,7 @@
 Current packages:\line
 - {\b REAPER QuickPunch} (Extension) - Pro Tools QuickPunch for REAPER (FLAC + WAV + Input FX).\line
 - {\b REAPER QuickPunch Input FX Tap} (Effect) - Optional JSFX to capture processed audio after Input FX.\line
+- {\b REAPER LiveWaveScale} (Extension) - Pro Tools style live recording waveform scaling with automatic latency calibration.\line
 - {\b Import SRT or ASS.lua} (Script) - Fast import of .srt and .ass subtitles as text items.\line
 - {\b Go To Timecode (barsmacadams).lua} (Script) - Modified Go To Timecode (based on original by AZ).\line
 - {\b Strip Silence (barsmacadams).lua} (Script) - ReaImGui Strip Silence (based on Arc by Archie).\line
@@ -63,12 +64,13 @@ Completely independent from REAPER QuickPunch (install either or both without co
 }]]></description>
         <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/plugins/LiveWaveScale/README.md</link>
       </metadata>
-      <version name="1.0" author="barsmacadams" time="2026-12-09T04:50:00Z">
-        <changelog><![CDATA[v1.0:
-- Live recording waveform overlay matching project PEAKGAIN (Pro Tools style).
-- Automatic dynamic latency calibration (audio interface + track/FX PDC).
-- Smooth anti-aliased polygon rendering (macOS Retina + Windows x64).
-- Toggleable in Options -> Live waveform scale (Pro Tools style).]]></changelog>
+      <version name="1.01" author="barsmacadams" time="2026-12-09T20:51:10Z">
+        <changelog><![CDATA[v1.01:
+- Keep REAPER's native play cursor visible by limiting the overlay's right edge (no duplicate cursor).
+- Smooth per-pixel waveform envelopes with a stable one-pixel silence baseline.
+- Prevent right-edge overdraw and diagonal connections across missing audio.
+- Anchor normal recordings to the exact edit-cursor start for more reliable alignment after seeking and zooming.
+- Updated macOS Universal (arm64 + x86_64) and Windows x64 binaries.]]></changelog>
         <source platform="darwin" file="reaper_livewavescale.dylib">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/LiveWaveScale/macos/reaper_livewavescale.dylib</source>
         <source platform="win64" file="reaper_livewavescale-x64.dll">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/LiveWaveScale/windows/reaper_livewavescale-x64.dll</source>
       </version>
