@@ -64,8 +64,8 @@ Completely independent from REAPER QuickPunch (install either or both without co
 }]]></description>
         <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/plugins/LiveWaveScale/README.md</link>
       </metadata>
-      <version name="1.01" author="barsmacadams" time="2026-12-09T20:51:10Z">
-        <changelog><![CDATA[v1.01:
+      <version name="1.2" author="barsmacadams" time="2026-12-09T22:39:40Z">
+        <changelog><![CDATA[v1.2:
 - Keep REAPER's native play cursor visible by limiting the overlay's right edge (no duplicate cursor).
 - Smooth per-pixel waveform envelopes with a stable one-pixel silence baseline.
 - Prevent right-edge overdraw and diagonal connections across missing audio.
