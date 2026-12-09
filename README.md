@@ -19,6 +19,7 @@
 | Название | Тип | Описание | Инструкция |
 |---|---|---|---|
 | **REAPER QuickPunch** | Extension + JSFX | Аналог Pro Tools **QuickPunch**: фоновая запись с момента Play (WAV + FLAC), вытягивание левого края айтема, совместимость с `Input FX`, нулевая нагрузка в простое | [Открыть →](plugins/QuickPunch/README.md) |
+| **REAPER LiveWaveScale** | Extension | Масштаб живой волны при записи 1-в-1 с проектом (`PEAKGAIN`) и автокалибровкой задержки (как в Pro Tools), тумблер в `Options` | [Открыть →](plugins/LiveWaveScale/README.md) |
 
 ### 🎬 Субтитры, озвучка и видео (Subtitles & Voiceover)
 | Название | Тип | Описание | Инструкция |
