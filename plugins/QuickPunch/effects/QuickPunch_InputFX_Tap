@@ -1,0 +1,41 @@
+desc: REAPER QuickPunch Input FX Tap (QuickPunch_InputFX_Tap)
+
+// Put this JSFX at the END of your track's Input FX chain (after RX, EQ, Compressor, etc.)
+// so REAPER QuickPunch captures the processed signal into the pre-record buffer.
+
+options:gmem=QuickPunch_Tap, maxmem=4000000
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+ext_noinit = 1;
+MAX_FRAMES = 1536000; // 32s @ 48kHz (or ~16s @ 96kHz)
+write_idx = 0;
+last_srate = 0;
+
+@block
+last_srate != srate ? (
+  buf_frames = floor(30 * srate);
+  buf_frames > MAX_FRAMES ? buf_frames = MAX_FRAMES;
+  write_idx = 0;
+  last_srate = srate;
+  gmem[0] = srate;
+  gmem[1] = buf_frames;
+  gmem[3] = 2; // stereo
+);
+is_rec = (play_state & 4);
+!is_rec ? (
+  gmem[2] = write_idx;
+);
+
+@sample
+!is_rec ? (
+  pos = (write_idx % buf_frames);
+  off = 16 + pos * 2;
+  gmem[off]     = spl0;
+  gmem[off + 1] = spl1;
+  write_idx += 1;
+);

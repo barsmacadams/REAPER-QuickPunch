@@ -1,0 +1,237 @@
+<?xml version="1.0" encoding="utf-8"?>
+<index version="1.0" name="barsmacadams Tools">
+  <metadata>
+    <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b REAPER Tools} by barsmacadams - Extensions, JSFX effects, and scripts for REAPER.\line\line
+Current packages:\line
+- {\b REAPER QuickPunch} (Extension) - Pro Tools QuickPunch for REAPER (FLAC + WAV + Input FX).\line
+- {\b REAPER QuickPunch Input FX Tap} (Effect) - Optional JSFX to capture processed audio after Input FX.\line
+- {\b Import SRT or ASS.lua} (Script) - Fast import of .srt and .ass subtitles as text items.\line
+- {\b Go To Timecode (barsmacadams).lua} (Script) - Modified Go To Timecode (based on original by AZ).\line
+- {\b Strip Silence (barsmacadams).lua} (Script) - ReaImGui Strip Silence (based on Arc by Archie).\line
+- {\b SubMaster} (Scripts: SubPrompter, SubOverlay, SubActors) - ReaImGui voiceover and dubbing suite.\line
+- {\b Note items to Video processor.lua} (Script) - Converts item notes into REAPER Video processor text overlays.\line
+- {\b Subtitle Manager.lua} (Script) - ReaImGui subtitle manager with customizable hotkeys.\line
+- {\b delete_empty_tracks.lua} (Script) - Removes all empty tracks in the project.\line
+- {\b Sync Stretch Selected Items.lua} (Script) - Syncs stretch parameters across selected media items.\line}
+}]]></description>
+    <link rel="website">https://github.com/barsmacadams/REAPER-Tools</link>
+  </metadata>
+
+  <category name="Extensions">
+    <reapack name="REAPER QuickPunch" type="extension" desc="REAPER QuickPunch (Pro Tools QuickPunch for REAPER: FLAC + WAV + Input FX)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b REAPER QuickPunch} (Extension)\line\line
+Brings Pro Tools QuickPunch behavior to REAPER:\line
+- Buffers audio from the moment Play starts (never before Play).\line
+- Drag the left edge of a recorded item left to recover missed audio.\line
+- Supports both WAV and FLAC (24-bit).\line
+- Sample-accurate cross-correlation seam alignment.\line
+- Zero CPU overhead when no compatible audio tracks are armed.\line\line
+{\b Usage:}\line
+1. Enable in Options -> REAPER QuickPunch -> Enable QuickPunch (enabled by default).\line
+2. Press Play, then press Record on the fly, then Stop.\line
+3. Drag the left edge of the recorded item to the left.\line\line
+{\b Optional Input FX support:}\line
+To include Input FX in the pre-record buffer, enable Input Monitoring on the track and place {\b JS: REAPER QuickPunch Input FX Tap} at the end of your Input FX chain.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/plugins/QuickPunch/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-09T03:45:00Z">
+        <changelog><![CDATA[v1.0:
+- REAPER QuickPunch submenu in Options and Extensions (Enable QuickPunch, Unlimited from Play start, Settings).
+- Unlimited pre-record from Play start (clamped strictly to Play start timeline position).
+- Multi-punch support in a single Play pass without silence padding.
+- Automatic cleanup of original pre-merge audio and .reapeaks files (1 file per take on disk).
+- Single clean "Recorded media" step in Undo History (Cmd+Z removes the take cleanly).
+- Native compiled binaries for macOS Universal (arm64 + x86_64) and Windows x64.]]></changelog>
+        <source platform="darwin" file="reaper_quickpunch.dylib">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/macos/reaper_quickpunch.dylib</source>
+        <source platform="win64" file="reaper_quickpunch-x64.dll">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/windows/reaper_quickpunch-x64.dll</source>
+        <source platform="linux64" file="reaper_quickpunch-x86_64.so">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/linux/reaper_quickpunch-x86_64.so</source>
+      </version>
+    </reapack>
+  </category>
+
+  <category name="Effects">
+    <reapack name="QuickPunch_InputFX_Tap" type="effect" desc="REAPER QuickPunch Input FX Tap (Post-Input-FX buffer tap)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b REAPER QuickPunch Input FX Tap} (Optional JSFX)\line\line
+Use this ONLY if you use Input FX (such as RX, EQ, or compressor) and want the pre-record buffer before pressing Record to include that FX processing.\line\line
+{\b How to use:}\line
+1. Install the main {\b REAPER QuickPunch} extension.\line
+2. Enable Input Monitoring on your recording track.\line
+3. Add {\b JS: REAPER QuickPunch Input FX Tap} at the END of your track's Input FX chain.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/plugins/QuickPunch/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-09T03:45:00Z">
+        <changelog><![CDATA[v1.0: Post-Input-FX gmem buffer tap with audio-thread freeze.]]></changelog>
+        <source>https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/effects/QuickPunch_InputFX_Tap</source>
+      </version>
+    </reapack>
+  </category>
+
+  <category name="Subtitles">
+    <reapack name="Import SRT or ASS.lua" type="script" desc="Import SRT or ASS subtitles as text items">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Import SRT or ASS.lua} (Lua Script)\line\line
+Imports {\b .srt} and {\b .ass} subtitle files onto the selected track as empty items with text notes, starting at the edit cursor position.\line\line
+{\b Features:}\line
+- Supports both .srt and .ass formats.\line
+- Preserves actor names as [Actor] in .ass files and strips formatting tags.\line
+- Converts \N line breaks to multiline item notes.\line\line
+{\b Usage:}\line
+1. Select the target track and place the edit cursor at the desired start position.\line
+2. Run {\b Script: Import SRT or ASS.lua} from the Actions list.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Import%20SRT%20or%20ASS/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:08:00Z">
+        <changelog><![CDATA[Initial release: fast .srt and .ass subtitle import into REAPER item notes.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Import%20SRT%20or%20ASS/Import%20SRT%20or%20ASS.lua</source>
+      </version>
+    </reapack>
+
+    <reapack name="Note items to Video processor.lua" type="script" desc="Convert item notes to Video processor text overlays">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Note items to Video processor.lua} (Lua Script)\line\line
+Converts text notes from selected items into REAPER Video processor text overlays, with automatic line wrapping, vertical offset for overlapping lines, and optional [Actor] bracket removal.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Note%20items%20to%20Video%20processor/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:23:00Z">
+        <changelog><![CDATA[Initial release: item notes to Video processor text overlay with overlap offset and line wrap.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Note%20items%20to%20Video%20processor/Note%20items%20to%20Video%20processor.lua</source>
+      </version>
+    </reapack>
+
+    <reapack name="Subtitle Manager.lua" type="script" desc="Subtitle Manager (ReaImGui)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Subtitle Manager} (Lua Script)\line\line
+Full-featured ReaImGui subtitle manager for REAPER with customizable key bindings (SubtitleManagerKeys.cfg).\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Subtitle%20Manager/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:28:00Z">
+        <changelog><![CDATA[Initial release: Subtitle Manager with hotkeys configuration.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Subtitle%20Manager/Subtitle%20Manager.lua</source>
+        <source file="SubtitleManagerKeys.cfg">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Subtitle%20Manager/SubtitleManagerKeys.cfg</source>
+      </version>
+    </reapack>
+  </category>
+
+  <category name="Tracks &amp; Items">
+    <reapack name="delete_empty_tracks.lua" type="script" desc="Delete empty tracks (tracks without items)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b delete_empty_tracks.lua} (Lua Script)\line\line
+Removes all tracks in the active project that contain no media items.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Delete%20Empty%20Tracks/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:28:00Z">
+        <changelog><![CDATA[Initial release.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Delete%20Empty%20Tracks/delete_empty_tracks.lua</source>
+      </version>
+    </reapack>
+
+    <reapack name="Sync Stretch Selected Items.lua" type="script" desc="Sync stretch of selected media items">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Sync Stretch Selected Items.lua} (Lua Script)\line\line
+Syncs stretch/playrate across selected media items in REAPER.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Sync%20Stretch%20Selected%20Items/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:28:00Z">
+        <changelog><![CDATA[Initial release.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Sync%20Stretch%20Selected%20Items/Sync%20Stretch%20Selected%20Items.lua</source>
+      </version>
+    </reapack>
+  </category>
+
+  <category name="Cursor">
+    <reapack name="Go To Timecode (barsmacadams).lua" type="script" desc="Go To Timecode (modified, based on AZ)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Go To Timecode (barsmacadams)} (Lua Script)\line\line
+Modified version of {\b Go To Timecode} by original author {\b AZ}.\line\line
+{\b Features:}\line
+- Visual HH:MM:SS gfx window with per-field editing (hours, minutes, seconds).\line
+- Supports + / - relative offset modes and Project Time Offset.\line
+- Remembers window position across sessions.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Go%20To%20Timecode/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams (based on AZ)" time="2026-12-08T13:10:00Z">
+        <changelog><![CDATA[Modified version based on Go To Timecode by original author AZ.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Go%20To%20Timecode/Go%20To%20Timecode.lua</source>
+      </version>
+    </reapack>
+  </category>
+
+  <category name="Items Editing">
+    <reapack name="Strip Silence (barsmacadams).lua" type="script" desc="Strip Silence with ReaImGui (based on Arc by Archie)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Strip Silence (barsmacadams)} (Lua Script)\line\line
+Removes silence from selected audio items using a ReaImGui interface (requires ReaImGui extension). Built on Arc audio engine by Archie.\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Strip%20Silence/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams (based on Archie)" time="2026-12-08T13:20:00Z">
+        <changelog><![CDATA[Initial release: ReaImGui Strip Silence with reset button.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Strip%20Silence/Strip%20Silence.lua</source>
+      </version>
+    </reapack>
+  </category>
+
+  <category name="SubMaster">
+    <reapack name="SubPrompter.lua" type="script" desc="SubMaster: Subtitle Prompter (ReaImGui)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Subtitle Prompter} (SubMaster Suite)\line\line
+Interactive subtitle teleprompter for voiceover and dubbing in REAPER (requires ReaImGui).\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/SubMaster/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:20:00Z">
+        <changelog><![CDATA[Initial release: SubPrompter.lua.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/SubMaster/SubPrompter.lua</source>
+      </version>
+    </reapack>
+
+    <reapack name="SubOverlay.lua" type="script" desc="SubMaster: Subtitle Video Overlay (ReaImGui)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Sub Overlay} (SubMaster Suite)\line\line
+Displays subtitle overlay directly over the REAPER video window (requires ReaImGui).\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/SubMaster/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:20:00Z">
+        <changelog><![CDATA[Initial release: SubOverlay.lua.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/SubMaster/SubOverlay.lua</source>
+      </version>
+    </reapack>
+
+    <reapack name="SubActors.lua" type="script" desc="SubMaster: Actors &amp; Roles Manager (ReaImGui)">
+      <metadata>
+        <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b SubActors Manager} (SubMaster Suite)\line\line
+Standalone Drag-and-Drop manager to map subtitle roles to actors, tracks, and colors (requires ReaImGui).\line}
+}]]></description>
+        <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/SubMaster/README.md</link>
+      </metadata>
+      <version name="1.0" author="barsmacadams" time="2026-12-08T13:20:00Z">
+        <changelog><![CDATA[Initial release: SubActors.lua.]]></changelog>
+        <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/SubMaster/SubActors.lua</source>
+      </version>
+    </reapack>
+  </category>
+</index>
