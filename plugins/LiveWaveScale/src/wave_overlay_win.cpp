@@ -83,15 +83,10 @@ static ULONG_PTR g_gdiplusToken = 0;
 // Temporary diagnostics: one small log per take, read after a test recording.
 static const char* kLogName = "lws_debug.log";
 static void lwsLogV(bool truncate, const char* fmt, va_list ap) {
+  const char* appData = getenv("APPDATA");
+  if (!appData) return;
   char path[512];
-  const char* home = getenv("HOME");
-  if (home) {
-    snprintf(path, sizeof(path), "%s/Library/Application Support/REAPER/%s", home, kLogName);
-  } else {
-    const char* ad = getenv("APPDATA");
-    if (!ad) return;
-    snprintf(path, sizeof(path), "%s\\REAPER\\%s", ad, kLogName);
-  }
+  snprintf(path, sizeof(path), "%s\\REAPER\\%s", appData, kLogName);
   FILE* f = fopen(path, truncate ? "w" : "a");
   if (!f) return;
   vfprintf(f, fmt, ap);
@@ -1011,7 +1006,13 @@ void WaveOverlay_Shutdown() {
   g_finalItem = nullptr;
   g_finalBins.clear();
   g_finalBins.shrink_to_fit();
-  if (g_overlayHwnd && IsWindowVisible(g_overlayHwnd)) {
-    ShowWindow(g_overlayHwnd, SW_HIDE);
+  if (g_overlayHwnd && IsWindow(g_overlayHwnd)) {
+    DestroyWindow(g_overlayHwnd);
+    g_overlayHwnd = nullptr;
+  }
+  g_attachedTrackView = nullptr;
+  if (g_gdiplusToken) {
+    Gdiplus::GdiplusShutdown(g_gdiplusToken);
+    g_gdiplusToken = 0;
   }
 }

@@ -23,6 +23,10 @@ elseif(WIN32)
     src/wave_overlay_win.cpp
   )
   target_link_libraries(reaper_livewavescale PRIVATE user32 gdi32 gdiplus)
+  if(MINGW)
+    # The plugin is installed as a single DLL; do not require MinGW runtime DLLs.
+    target_link_options(reaper_livewavescale PRIVATE -static)
+  endif()
   set_target_properties(reaper_livewavescale PROPERTIES
     PREFIX ""
     OUTPUT_NAME "reaper_livewavescale-x64"

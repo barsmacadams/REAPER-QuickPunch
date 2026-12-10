@@ -67,7 +67,7 @@ Completely independent from REAPER QuickPunch (install either or both without co
       <version name="1.3" author="barsmacadams" time="2026-12-10T17:05:00Z">
         <changelog><![CDATA[v1.3:
 - Align the live waveform with the finished recording item: each captured audio block is stamped with its transport position, the finished take is re-found and validated, and the best-correlation alignment (up to 3 attempts) is applied as a persistent bias.
-- Auto Strip Silence no longer trims the measured take (watcher delay adjusted to run after settlement).
+- Reject trimmed or foreign items when learning alignment, so Auto Strip Silence or manual edits cannot corrupt the persistent calibration.
 - Mirrored all macOS fixes to Windows x64.
 - Updated macOS Universal (arm64 + x86_64) and Windows x64 binaries.]]></changelog>
         <source platform="darwin" file="reaper_livewavescale.dylib">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/LiveWaveScale/macos/reaper_livewavescale.dylib</source>
