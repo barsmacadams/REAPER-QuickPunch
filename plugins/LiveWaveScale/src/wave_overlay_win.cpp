@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -17,6 +20,7 @@ static constexpr int kRingCap = 16384;
 
 struct AudioPeakBlock {
   double dt;
+  double stamp;  // transport time when this audio reached the hook
   float minV[kMaxCh];
   float maxV[kMaxCh];
 };
@@ -41,34 +45,429 @@ struct TrackDrawInfo {
 };
 
 static std::vector<TimelineBin> g_bins;
-static std::vector<TimelineBin> g_calibBins;
+static double g_binsBias = 0.0;  // correction the live bins were anchored with
 static bool g_wasRec = false;
-static bool g_pendingCalib = false;
-static ULONGLONG g_calibTriggerMs = 0;
 static double g_recStartPos = 0.0;
 static double g_curTimelinePos = 0.0;
-static double g_lastOutLat = -1.0;
-static double g_autoCalibOffset = 0.0;
-static bool g_hasAutoCalib = false;
-static int g_calibRetries = 0;
-static int g_calibCh0 = 0;
-static int g_calibChCount = 1;
 
+// The item REAPER writes for this take is the ground truth for where the audio
+// belongs. Items that already existed when the take began are excluded so only
+// the new item can be used. Once its start is known the overlay is shifted so
+// that start lines up exactly, which also drops pre-roll/monitoring lead.
+static std::vector<MediaItem*> g_itemsBeforeRec;
+static double g_lastRecPlayPos = NAN;
+// The first captured block is stamped by its own duration, so the origin is not
+// quantized to the 15 ms timer tick.
+static bool g_pendingBackdate = false;
+// Measured once per take, after it has stopped and REAPER has settled it. The
+// correction is reused for the next take so a recording starts out in place.
+static double g_alignBias = 0.0;
+static bool g_finalActive = false;
+static double g_finalTime = 0.0;
+static double g_finalStop = NAN;
+static double g_finalRecStart = NAN;
+static double g_finalTail = NAN;
+static double g_finalBinsBias = 0.0;  // correction the finished bins were built with
+static double g_finalShift = 0.0;     // best successful residual for those bins
+static bool g_finalShiftOk = false;
+static double g_finalBestCorr = -2.0;
+static int g_finalTries = 0;
+static MediaItem* g_finalItem = nullptr;
+static std::vector<TimelineBin> g_finalBins;
+static bool g_logSessionStarted = false;
 static HWND g_overlayHwnd = nullptr;
 static HWND g_attachedTrackView = nullptr;
 static bool g_classRegistered = false;
 static ULONG_PTR g_gdiplusToken = 0;
 
-static bool ensureGdiplusStarted() {
-  if (g_gdiplusToken) return true;
-
-  Gdiplus::GdiplusStartupInput input;
-  ULONG_PTR token = 0;
-  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return false;
-  g_gdiplusToken = token;
-  return true;
+// Temporary diagnostics: one small log per take, read after a test recording.
+static const char* kLogName = "lws_debug.log";
+static void lwsLogV(bool truncate, const char* fmt, va_list ap) {
+  char path[512];
+  const char* home = getenv("HOME");
+  if (home) {
+    snprintf(path, sizeof(path), "%s/Library/Application Support/REAPER/%s", home, kLogName);
+  } else {
+    const char* ad = getenv("APPDATA");
+    if (!ad) return;
+    snprintf(path, sizeof(path), "%s\\REAPER\\%s", ad, kLogName);
+  }
+  FILE* f = fopen(path, truncate ? "w" : "a");
+  if (!f) return;
+  vfprintf(f, fmt, ap);
+  fputc('\n', f);
+  fclose(f);
+}
+static void lwsLog(bool truncate, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  lwsLogV(truncate, fmt, ap);
+  va_end(ap);
 }
 
+static double g_lastOverlayDraw = 0.0;
+static double g_lastViewStart = NAN;
+static double g_lastViewEnd = NAN;
+static bool g_audioDirty = false;
+static bool g_viewDirty = false;
+static bool g_forceOverlayDraw = true;
+static constexpr size_t kFullDetailBins = 16384;
+static constexpr size_t kCompactChunk = 8192;
+static constexpr size_t kCompactFactor = 8;
+static size_t g_coarseBinCount = 0;
+
+static void mergeBinInto(TimelineBin& dst, const TimelineBin& src) {
+  dst.t1 = src.t1;
+  for (int c = 0; c < kMaxCh; ++c) {
+    if (src.minV[c] < dst.minV[c]) dst.minV[c] = src.minV[c];
+    if (src.maxV[c] > dst.maxV[c]) dst.maxV[c] = src.maxV[c];
+  }
+}
+
+static void compactOldBins() {
+  WaveOverlay_CompactOldBins(g_bins, g_coarseBinCount,
+      kFullDetailBins, kCompactChunk, kCompactFactor, mergeBinInto);
+}
+static double recordLead() {
+  if (!GetOutputLatency) return 0.0;
+  double v = GetOutputLatency();
+  if (!std::isfinite(v) || v <= 0.0) return 0.0;
+  return std::min(2.0 * v, 0.06);
+}
+static void saveAlignState() {
+  if (!SetExtState || !GetOutputLatency) return;
+  char b[64];
+  char l[64];
+  snprintf(b, sizeof(b), "%.6f", g_alignBias);
+  snprintf(l, sizeof(l), "%.6f", GetOutputLatency());
+  SetExtState("LiveWaveScale", "alignBias", b, true);
+  SetExtState("LiveWaveScale", "alignLat", l, true);
+}
+static void loadAlignState() {
+  static bool loaded = false;
+  if (loaded) return;
+  loaded = true;
+  if (!GetExtState || !GetOutputLatency) return;
+  const char* b = GetExtState("LiveWaveScale", "alignBias");
+  const char* l = GetExtState("LiveWaveScale", "alignLat");
+  if (!b || !l || !b[0] || !l[0]) return;
+  double bias = atof(b);
+  double lat = atof(l);
+  double out = GetOutputLatency();
+  if (!std::isfinite(bias) || !std::isfinite(lat) || !std::isfinite(out)) return;
+  // The correction depends on the buffer size, so only trust it for the same
+  // device latency it was measured with.
+  if (std::abs(lat - out) > 0.002) return;
+  if (std::abs(bias) > 0.10) return;
+  g_alignBias = bias;
+}
+static bool measureItemAlignment(MediaItem* item, const std::vector<TimelineBin>& bins,
+                                 double playPos, double* outShift,
+                                 double* outCorr = nullptr) {
+  double pos = 0.0, len = 0.0, rate = 1.0, offs = 0.0, accStart = -1.0, mx = 0.0;
+  int sr = 0, nEnv = 0, bestLag = 0;
+  double bestCorr = -2.0, meanCorr = 0.0, shift = 0.0;
+  const char* why = "ok";
+  auto log = [&](bool result) {
+    lwsLog(false,
+        "align %s pos=%.6f len=%.6f rate=%.3f offs=%.6f acc=%.6f sr=%d mx=%.4f "
+        "env=%d corr=%.3f mean=%.3f lag=%d shift=%.6f bias=%.6f",
+        why, pos, len, rate, offs, accStart, sr, mx, nEnv, bestCorr, meanCorr,
+        bestLag, shift, g_alignBias);
+    return result;
+  };
+
+  if (!GetActiveTake || !GetMediaItemInfo_Value || !GetMediaItemTakeInfo_Value ||
+      !CreateTakeAudioAccessor || !GetAudioAccessorSamples || !DestroyAudioAccessor ||
+      bins.size() < 2) {
+    why = "noapi";
+    return log(false);
+  }
+  MediaItem_Take* take = GetActiveTake(item);
+  if (!take) {
+    why = "notake";
+    return log(false);
+  }
+  pos = GetMediaItemInfo_Value(item, "D_POSITION");
+  len = GetMediaItemInfo_Value(item, "D_LENGTH");
+  rate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
+  offs = GetMediaItemTakeInfo_Value(take, "D_STARTOFFS");
+  if (!std::isfinite(pos) || !std::isfinite(len) || len < 0.30) {
+    why = "short";
+    return log(false);
+  }
+  if (!std::isfinite(rate) || std::abs(rate - 1.0) > 1e-3) {
+    why = "rate";
+    return log(false);
+  }
+  (void)offs;
+
+  sr = 48000;
+  if (GetMediaItemTake_Source && GetMediaSourceSampleRate) {
+    if (PCM_source* src = GetMediaItemTake_Source(take)) {
+      int r = GetMediaSourceSampleRate(src);
+      if (r >= 8000 && r <= 384000) sr = r;
+    }
+  }
+
+  int total = (int)std::floor((len + 0.02) * (double)sr);
+  if (total < sr / 4) {
+    why = "span";
+    return log(false);
+  }
+  std::vector<double> buf((size_t)total, 0.0);
+  AudioAccessor* acc = CreateTakeAudioAccessor(take);
+  if (!acc) {
+    why = "noacc";
+    return log(false);
+  }
+  if (GetAudioAccessorStartTime) accStart = GetAudioAccessorStartTime(acc);
+  int got = GetAudioAccessorSamples(acc, sr, 1, 0.0, total, buf.data());
+  DestroyAudioAccessor(acc);
+  if (got < 0) {
+    why = "nosamples";
+    return log(false);
+  }
+  for (size_t i = 0; i < buf.size(); ++i) mx = std::max(mx, std::abs(buf[i]));
+  if (mx <= 1e-7) {
+    why = "silent";
+    return log(false);
+  }
+
+  const double envRate = 500.0;  // 2 ms, the same grid REAPER's peaks use
+  int per = std::max(1, (int)((double)sr / envRate + 0.5));
+  int nPk = total / per;
+  std::vector<double> env((size_t)nPk, 0.0);
+  for (int k = 0; k < nPk; ++k) {
+    double pk = 0.0;
+    int s0 = k * per;
+    int s1 = std::min(total, (k + 1) * per);
+    for (int sp = s0; sp < s1; ++sp) pk = std::max(pk, std::abs(buf[(size_t)sp]));
+    env[(size_t)k] = pk;
+  }
+
+  std::vector<double> ei;
+  std::vector<double> el;
+  ei.reserve((size_t)nPk);
+  el.reserve((size_t)nPk);
+  const double dt = 1.0 / envRate;
+  for (int k = 0; k < nPk; ++k) {
+    double t = pos + (double)k * dt;
+    if (t < bins.front().t0 || t >= bins.back().t1) continue;
+    auto itb = std::lower_bound(bins.begin(), bins.end(), t,
+        [](const TimelineBin& bin, double v) { return bin.t1 <= v; });
+    if (itb == bins.end()) continue;
+    double live = 0.0;
+    for (int c = 0; c < kMaxCh; ++c) {
+      live = std::max(live,
+          (double)std::max(std::abs(itb->minV[c]), std::abs(itb->maxV[c])));
+    }
+    ei.push_back(env[(size_t)k]);
+    el.push_back(live);
+  }
+  while (!ei.empty() && ei.back() <= 1e-7) {
+    ei.pop_back();
+    el.pop_back();
+  }
+
+  const int maxLag = 50;  // 100 ms either way at 500 peaks per second
+  size_t n = ei.size();
+  nEnv = (int)n;
+  if (n < (size_t)(4 * maxLag + 100)) {
+    why = "littleaudio";
+    return log(false);
+  }
+  double sI = 0.0, sI2 = 0.0, sL = 0.0, sL2 = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    sI += ei[i]; sI2 += ei[i] * ei[i];
+    sL += el[i]; sL2 += el[i] * el[i];
+  }
+  if (sI2 - sI * sI / (double)n <= 1e-12) { why = "silent"; return log(false); }
+  if (sL2 - sL * sL / (double)n <= 1e-12) { why = "flat"; return log(false); }
+
+  size_t lo = (size_t)maxLag;
+  size_t hi = n - (size_t)maxLag;
+  size_t cnt = hi - lo;
+  if (cnt < 200) { why = "few"; return log(false); }
+
+  auto corrAt = [&](int lag, size_t a, size_t b) {
+    double sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0;
+    for (size_t i = a; i < b; ++i) {
+      double x = ei[i];
+      double y = el[(size_t)((long long)i + lag)];
+      sa += x; sb += y; saa += x * x; sbb += y * y; sab += x * y;
+    }
+    double c = (double)(b - a);
+    double va = saa - sa * sa / c;
+    double vb = sbb - sb * sb / c;
+    if (va <= 1e-12 || vb <= 1e-12) return 0.0;
+    return (sab - sa * sb / c) / std::sqrt(va * vb);
+  };
+
+  std::vector<double> corrs((size_t)(2 * maxLag + 1), 0.0);
+  bestCorr = -2.0;
+  meanCorr = 0.0;
+  for (int lag = -maxLag; lag <= maxLag; ++lag) {
+    double corr = corrAt(lag, lo, hi);
+    corrs[(size_t)(lag + maxLag)] = corr;
+    meanCorr += corr;
+    if (corr > bestCorr) {
+      bestCorr = corr;
+      bestLag = lag;
+    }
+  }
+  meanCorr /= (double)(2 * maxLag + 1);
+  // A real match is strong and clearly better than the average lag; anything
+  // less is a coincidence of speech rhythm and must not move the take.
+  if (bestCorr < 0.70 || bestCorr - meanCorr < 0.10) {
+    why = "weak";
+    return log(false);
+  }
+
+  // The take is one constant offset, so measuring the same offset in several
+  // independent slices and taking the middle one is far steadier than a single
+  // correlation over the whole take, whose peak can be pulled by the ends.
+  int medLag = bestLag;
+  if (n >= (size_t)(3 * (2 * maxLag + 120))) {
+    int lags[3] = {0, 0, 0};
+    double cs[3] = {0.0, 0.0, 0.0};
+    for (int seg = 0; seg < 3; ++seg) {
+      size_t a = (size_t)((long long)seg * (long long)n / 3);
+      size_t b = (size_t)((long long)(seg + 1) * (long long)n / 3);
+      if (a < (size_t)maxLag) a = (size_t)maxLag;
+      if (b > n - (size_t)maxLag) b = n - (size_t)maxLag;
+      if (b <= a + 150) continue;
+      double bestC = -2.0;
+      int bestL = 0;
+      for (int lag = -maxLag; lag <= maxLag; ++lag) {
+        double c = corrAt(lag, a, b);
+        if (c > bestC) { bestC = c; bestL = lag; }
+      }
+      lags[seg] = bestL;
+      cs[seg] = bestC;
+    }
+    int s0 = lags[0], s1 = lags[1], s2 = lags[2];
+    double mn = std::min(s0, std::min(s1, s2));
+    double mx = std::max(s0, std::max(s1, s2));
+    if (mx - mn <= 8) {  // slices agree within 16 ms
+      medLag = s0 + s1 + s2 - std::min(s0, std::min(s1, s2)) -
+               std::max(s0, std::max(s1, s2));
+    }
+    (void)cs;
+  }
+
+  // Sub-peak refinement: the parabola through the three best lags gives the
+  // offset well below the 2 ms grid, which is where the eye notices a shift.
+  double frac = 0.0;
+  if (medLag > -maxLag && medLag < maxLag) {
+    double cm = corrs[(size_t)(medLag - 1 + maxLag)];
+    double c0 = corrs[(size_t)(medLag + maxLag)];
+    double cp = corrs[(size_t)(medLag + 1 + maxLag)];
+    double den = cm - 2.0 * c0 + cp;
+    if (std::abs(den) > 1e-9) {
+      double d = 0.5 * (cm - cp) / den;
+      if (std::isfinite(d)) frac = std::max(-1.0, std::min(1.0, d));
+    }
+  }
+  bestLag = medLag;
+  // A negative lag means the live envelope sits left of the item audio, so the
+  // capture has to move right by the same amount.
+  shift = -((double)medLag + frac) / envRate;
+  if (!std::isfinite(shift) || std::abs(shift) > 0.08) {
+    why = "bigshift";
+    return log(false);
+  }
+  if (outShift) *outShift = shift;
+  if (outCorr) *outCorr = bestCorr;
+  why = "ok";
+  return log(true);
+}
+static void snapshotArmedItems() {
+  g_itemsBeforeRec.clear();
+  if (!CountTracks || !GetTrack || !CountTrackMediaItems || !GetTrackMediaItem) return;
+  int nt = CountTracks(nullptr);
+  for (int i = 0; i < nt; ++i) {
+    MediaTrack* tr = GetTrack(nullptr, i);
+    if (!tr || GetMediaTrackInfo_Value(tr, "I_RECARM") < 0.5) continue;
+    int ni = CountTrackMediaItems(tr);
+    for (int j = 0; j < ni; ++j) {
+      if (MediaItem* it = GetTrackMediaItem(tr, j)) g_itemsBeforeRec.push_back(it);
+    }
+  }
+}
+static MediaItem* findFinishedItem(double recStart, double stopPos, double* outPos,
+                                   double* outLen) {
+  if (!CountTracks || !GetTrack || !CountTrackMediaItems || !GetTrackMediaItem ||
+      !GetMediaItemInfo_Value || !std::isfinite(stopPos)) return nullptr;
+
+  MediaItem* best = nullptr;
+  double bestScore = 1e18, bestPos = 0.0, bestLen = 0.0;
+  int nt = CountTracks(nullptr);
+  for (int pass = 0; pass < 2; ++pass) {
+    for (int i = 0; i < nt; ++i) {
+      MediaTrack* tr = GetTrack(nullptr, i);
+      if (!tr) continue;
+      if (pass == 0 && GetMediaTrackInfo_Value &&
+          GetMediaTrackInfo_Value(tr, "I_RECARM") < 0.5) continue;
+      int ni = CountTrackMediaItems(tr);
+      for (int j = 0; j < ni; ++j) {
+        MediaItem* it = GetTrackMediaItem(tr, j);
+        if (!it) continue;
+        double pos = GetMediaItemInfo_Value(it, "D_POSITION");
+        double len = GetMediaItemInfo_Value(it, "D_LENGTH");
+        if (!std::isfinite(pos) || !std::isfinite(len) || len < 0.10) continue;
+        double end = pos + len;
+        // The take has to cover the transport stop and overlap the pass.
+        if (end < stopPos - 0.60 || pos > stopPos + 0.05) continue;
+        if (std::isfinite(recStart) && end < recStart + 0.10) continue;
+        double overlap = std::min(end, stopPos) - std::max(pos, recStart);
+        if (overlap < 0.10 && std::abs(end - stopPos) > 0.60) continue;
+        double score = std::abs(end - stopPos) * 3.0 - std::min(overlap, 2.0);
+        if (score < bestScore) {
+          bestScore = score;
+          best = it;
+          bestPos = pos;
+          bestLen = len;
+        }
+      }
+    }
+    if (best) break;  // an armed track wins; otherwise consider every track
+  }
+  if (best) {
+    if (outPos) *outPos = bestPos;
+    if (outLen) *outLen = bestLen;
+  }
+  return best;
+}
+static bool itemInProject(MediaItem* item) {
+  if (!item || !CountTracks || !GetTrack || !CountTrackMediaItems || !GetTrackMediaItem)
+    return false;
+  int nt = CountTracks(nullptr);
+  for (int i = 0; i < nt; ++i) {
+    MediaTrack* tr = GetTrack(nullptr, i);
+    if (!tr) continue;
+    int ni = CountTrackMediaItems(tr);
+    for (int j = 0; j < ni; ++j) {
+      if (GetTrackMediaItem(tr, j) == item) return true;
+    }
+  }
+  return false;
+}
+static bool itemMatchesPass(MediaItem* item, double recStart, double liveTail,
+                            double* outPos = nullptr, double* outLen = nullptr) {
+  if (!item || !GetMediaItemInfo_Value || !std::isfinite(recStart)) return false;
+  double pos = GetMediaItemInfo_Value(item, "D_POSITION");
+  double len = GetMediaItemInfo_Value(item, "D_LENGTH");
+  if (!std::isfinite(pos) || !std::isfinite(len) || len < 0.30) return false;
+  if (pos < recStart - 0.03 || pos > recStart + 0.05) return false;
+  if (std::isfinite(liveTail)) {
+    double end = pos + len;
+    if (end < liveTail - 0.30 || end > liveTail + 0.10) return false;
+  }
+  if (outPos) *outPos = pos;
+  if (outLen) *outLen = len;
+  return true;
+}
 static HWND findTrackViewHwnd(HWND parent) {
   if (!parent) return nullptr;
   for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
@@ -82,7 +481,6 @@ static HWND findTrackViewHwnd(HWND parent) {
   }
   return nullptr;
 }
-
 static double getProjectPeakGain() {
   int sz = 0;
   const char* keys[] = {"projpeaksgain", "projpeakgain", "peakgain", "projpeakviewgain", "peakviewgain"};
@@ -117,7 +515,15 @@ static double getProjectPeakGain() {
   }
   return 1.0;
 }
+static bool ensureGdiplusStarted() {
+  if (g_gdiplusToken) return true;
 
+  Gdiplus::GdiplusStartupInput input;
+  ULONG_PTR token = 0;
+  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return false;
+  g_gdiplusToken = token;
+  return true;
+}
 static void paintOverlay(HWND hwnd) {
   PAINTSTRUCT ps{};
   HDC hdc = BeginPaint(hwnd, &ps);
@@ -179,7 +585,6 @@ static void paintOverlay(HWND hwnd) {
   double nativeCursorTime = g_bins.back().t1;
   if (GetPlayPosition) {
     nativeCursorTime = GetPlayPosition();
-    if (GetOutputLatency) nativeCursorTime -= std::max(0.0, GetOutputLatency());
   }
   if (!std::isfinite(nativeCursorTime)) nativeCursorTime = g_bins.back().t1;
 
@@ -318,7 +723,6 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
       return DefWindowProcA(hwnd, msg, wp, lp);
   }
 }
-
 static void ensureOverlayAttached() {
   if (!GetMainHwnd) return;
   HWND tv = findTrackViewHwnd(GetMainHwnd());
@@ -355,7 +759,6 @@ static void ensureOverlayAttached() {
       tv, nullptr, GetModuleHandleA(nullptr), nullptr);
   g_attachedTrackView = tv;
 }
-
 } // namespace
 
 void WaveOverlay_OnAudioBlockDouble(const double* const* chPtrs, int nch, int len, double srate, int playState) {
@@ -363,10 +766,18 @@ void WaveOverlay_OnAudioBlockDouble(const double* const* chPtrs, int nch, int le
 
   int useCh = std::min(nch, kMaxCh);
   constexpr int kSubBlock = 128;
+  double stampBase = (GetPlayPosition && (playState & 4)) ? GetPlayPosition() : -1.0;
   for (int start = 0; start < len; start += kSubBlock) {
     int n = std::min(kSubBlock, len - start);
     AudioPeakBlock blk{};
     blk.dt = (double)n / srate;
+    // Stamp every block with the transport position at which it was captured.
+    // Anchoring the first block this way is exact to one audio block, instead
+    // of rounding to the 15 ms UI timer and the blocks that happened to be in
+    // the ring at that tick (which moved the wave by up to a buffer per pass).
+    blk.stamp = (stampBase >= 0.0 && std::isfinite(stampBase))
+                    ? stampBase + (double)start / srate
+                    : NAN;
     for (int c = 0; c < useCh; ++c) {
       const double* p = chPtrs[c];
       if (!p) continue;
@@ -385,174 +796,190 @@ void WaveOverlay_OnAudioBlockDouble(const double* const* chPtrs, int nch, int le
     g_ringWrite.store(w + 1, std::memory_order_release);
   }
 }
-
 void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
   if (!enabled) {
     g_wasRec = false;
-    g_pendingCalib = false;
     g_bins.clear();
-    g_calibBins.clear();
-    if (g_overlayHwnd && IsWindowVisible(g_overlayHwnd)) {
+    g_coarseBinCount = 0;
+    g_audioDirty = false;
+    g_viewDirty = false;
+    g_forceOverlayDraw = true;
+    g_lastOverlayDraw = 0.0;
+    g_lastViewStart = NAN;
+    g_lastViewEnd = NAN;
+    if (g_overlayHwnd) {
       ShowWindow(g_overlayHwnd, SW_HIDE);
     }
     return;
   }
 
   bool isRec = (playState & 4) != 0;
+  double now = (double)GetTickCount64() / 1000.0;
 
   if (!g_wasRec && isRec) {
     ensureOverlayAttached();
     g_bins.clear();
-    g_pendingCalib = false;
+    g_coarseBinCount = 0;
     g_ringRead = g_ringWrite.load(std::memory_order_acquire);
     double editPos = GetCursorPosition ? GetCursorPosition() : -1.0;
     g_recStartPos = WaveOverlay_ResolveRecordStart(playPos, editPos);
-    double outLat = GetOutputLatency ? GetOutputLatency() : 0.0;
-    if (g_lastOutLat < 0.0 || std::abs(outLat - g_lastOutLat) > 0.001) {
-      g_lastOutLat = outLat;
-      g_hasAutoCalib = false;
-      g_autoCalibOffset = outLat * 2.0;
-    }
-    g_curTimelinePos = g_recStartPos + g_autoCalibOffset;
+    snapshotArmedItems();
+    g_lastRecPlayPos = playPos;
+    loadAlignState();
+    g_binsBias = g_alignBias;
+    g_curTimelinePos = g_recStartPos + recordLead() + g_binsBias;
+    g_pendingBackdate = true;
+    g_audioDirty = true;
+    g_viewDirty = true;
+    g_forceOverlayDraw = true;
+    g_lastOverlayDraw = 0.0;
+    g_lastViewStart = NAN;
+    g_lastViewEnd = NAN;
+    lwsLog(!g_logSessionStarted,
+        "start play=%.6f edit=%.6f rec=%.6f outlat=%.6f lead=%.6f bias=%.6f items=%zu",
+        playPos, editPos, g_recStartPos,
+        GetOutputLatency ? GetOutputLatency() : -1.0, recordLead(), g_alignBias,
+        g_itemsBeforeRec.size());
+    g_logSessionStarted = true;
     if (g_overlayHwnd) {
       ShowWindow(g_overlayHwnd, SW_SHOWNA);
     }
   } else if (g_wasRec && !isRec) {
-    g_calibBins = g_bins;
-    g_pendingCalib = !g_calibBins.empty();
-    g_calibRetries = 0;
-    g_calibTriggerMs = GetTickCount64() + 180;
+    double tail = g_bins.empty() ? NAN : g_bins.back().t1;
+    lwsLog(false, "stop play=%.6f rec=%.6f tail=%.6f bins=%zu",
+        playPos, g_recStartPos, tail, g_bins.size());
+    // Snapshot the capture now: with loop recording the next pass starts and
+    // resets the live bins well before REAPER has settled the finished item,
+    // and measuring the new pass against the old item is meaningless.
+    g_finalBins = g_bins;
+    g_finalStop = playPos;
+    g_finalRecStart = g_recStartPos;
+    g_finalTail = tail;
+    g_finalTries = 0;
+    g_finalShift = 0.0;
+    g_finalShiftOk = false;
+    g_finalBestCorr = -2.0;
+    g_finalBinsBias = g_binsBias;
+    g_finalItem = findFinishedItem(g_finalRecStart, g_finalStop, nullptr, nullptr);
+    g_finalTime = now + 0.30;  // items are repositioned ~0.1 s after stopping
+    g_finalActive = !g_finalBins.empty();
     g_bins.clear();
+    g_coarseBinCount = 0;
+    g_audioDirty = false;
+    g_viewDirty = false;
+    g_forceOverlayDraw = true;
+    g_lastOverlayDraw = 0.0;
+    g_lastViewStart = NAN;
+    g_lastViewEnd = NAN;
     if (g_overlayHwnd) {
       ShowWindow(g_overlayHwnd, SW_HIDE);
     }
   }
 
-  if (g_pendingCalib && GetTickCount64() >= g_calibTriggerMs) {
-    g_pendingCalib = false;
-    if (CreateTakeAudioAccessor && GetAudioAccessorSamples && DestroyAudioAccessor &&
-        CountTracks && GetTrack && CountTrackMediaItems && GetTrackMediaItem &&
-        GetMediaItemInfo_Value && GetTake && !g_calibBins.empty()) {
-      MediaItem* bestItem = nullptr;
-      MediaTrack* bestTrack = nullptr;
-      double bestDist = 1e9;
-      int nt = CountTracks(nullptr);
-      for (int i = 0; i < nt && !bestItem; ++i) {
-        MediaTrack* tr = GetTrack(nullptr, i);
-        if (!tr || GetMediaTrackInfo_Value(tr, "I_RECARM") < 0.5) continue;
-        int ni = CountTrackMediaItems(tr);
-        for (int j = ni - 1; j >= 0; --j) {
-          MediaItem* it = GetTrackMediaItem(tr, j);
-          if (!it) continue;
-          double pos = GetMediaItemInfo_Value(it, "D_POSITION");
-          double len = GetMediaItemInfo_Value(it, "D_LENGTH");
-          double d = std::abs(pos - g_recStartPos);
-          if (len >= 0.4 && d < 1.0 && d < bestDist) {
-            bestDist = d;
-            bestItem = it;
-            bestTrack = tr;
-          }
-        }
-      }
-      if (bestItem && bestTrack) {
-        int recIn = (int)GetMediaTrackInfo_Value(bestTrack, "I_RECINPUT");
-        if (recIn >= 0 && recIn < 1024) { g_calibCh0 = recIn; g_calibChCount = 1; }
-        else if (recIn >= 1024 && recIn < 2048) { g_calibCh0 = recIn - 1024; g_calibChCount = 2; }
-        MediaItem_Take* take = GetTake(bestItem, 0);
-        if (take) {
-          double itemPos = GetMediaItemInfo_Value(bestItem, "D_POSITION");
-          double itemLen = std::min(5.0, GetMediaItemInfo_Value(bestItem, "D_LENGTH"));
-          const int sr = 48000;
-          const int binSamp = 128;
-          const double binDt = (double)binSamp / (double)sr;
-          int numBins = (int)(itemLen / binDt);
-          if (numBins > 40) {
-            AudioAccessor* acc = CreateTakeAudioAccessor(take);
-            if (acc) {
-              std::vector<double> buf((size_t)numBins * (size_t)binSamp, 0.0);
-              int ok = GetAudioAccessorSamples(acc, sr, 1, 0.0, numBins * binSamp, buf.data());
-              DestroyAudioAccessor(acc);
-              if (ok > 0) {
-                std::vector<double> itemEnv((size_t)numBins, 0.0);
-                std::vector<double> ovEnv((size_t)numBins, 0.0);
-                double maxItem = 0.0;
-                size_t ovIdx = 0;
-                for (int b = 0; b < numBins; ++b) {
-                  double pk = 0.0;
-                  for (int s = 0; s < binSamp; ++s) {
-                    double v = std::abs(buf[(size_t)b * binSamp + s]);
-                    if (v > pk) pk = v;
-                  }
-                  itemEnv[b] = pk;
-                  if (pk > maxItem) maxItem = pk;
-
-                  double t0 = itemPos + b * binDt;
-                  double t1 = t0 + binDt;
-                  while (ovIdx < g_calibBins.size() && g_calibBins[ovIdx].t1 < t0) ++ovIdx;
-                  double opk = 0.0;
-                  size_t k = ovIdx;
-                  while (k < g_calibBins.size() && g_calibBins[k].t0 <= t1) {
-                    for (int c = 0; c < g_calibChCount && (g_calibCh0 + c) < kMaxCh; ++c) {
-                      double v = std::max(std::abs((double)g_calibBins[k].minV[g_calibCh0 + c]),
-                                          std::abs((double)g_calibBins[k].maxV[g_calibCh0 + c]));
-                      if (v > opk) opk = v;
-                    }
-                    ++k;
-                  }
-                  ovEnv[b] = opk;
-                }
-                if (maxItem > 0.005) {
-                  int maxLag = 150;
-                  int bestLag = 0;
-                  double bestCorr = -1.0;
-                  for (int lag = -maxLag; lag <= maxLag; ++lag) {
-                    double sX = 0, sY = 0, sXX = 0, sYY = 0, sXY = 0;
-                    int cnt = 0;
-                    for (int b = 0; b < numBins; ++b) {
-                      int ob = b - lag;
-                      if (ob < 0 || ob >= numBins) continue;
-                      double x = itemEnv[b];
-                      double y = ovEnv[ob];
-                      sX += x; sY += y; sXX += x * x; sYY += y * y; sXY += x * y;
-                      ++cnt;
-                    }
-                    if (cnt < 30) continue;
-                    double num = cnt * sXY - sX * sY;
-                    double den = std::sqrt((cnt * sXX - sX * sX) * (cnt * sYY - sY * sY));
-                    double corr = (den > 1e-12) ? (num / den) : 0.0;
-                    if (corr > bestCorr) {
-                      bestCorr = corr;
-                      bestLag = lag;
-                    }
-                  }
-                  if (bestCorr > 0.50) {
-                    g_autoCalibOffset += (double)bestLag * binDt;
-                    g_hasAutoCalib = true;
-                  }
-                } else if (g_calibRetries < 4) {
-                  ++g_calibRetries;
-                  g_pendingCalib = true;
-                  g_calibTriggerMs = GetTickCount64() + 100;
-                  return;
-                }
-              } else if (g_calibRetries < 4) {
-                ++g_calibRetries;
-                g_pendingCalib = true;
-                g_calibTriggerMs = GetTickCount64() + 100;
-                return;
-              }
-            }
-          }
-        }
-      }
+  // Measure the take that just ended. Its audio is the ground truth: sliding the
+  // capture by the measured offset makes the live envelope land exactly where
+  // REAPER later draws the item. The correction is stored and reused, so every
+  // following take is already in place from its first blocked frame.
+  if (g_finalActive && now >= g_finalTime) {
+    ++g_finalTries;
+    g_finalTime = now + 0.30;
+    double pos = 0.0, len = 0.0;
+    bool valid = g_finalItem && itemInProject(g_finalItem) &&
+                 itemMatchesPass(g_finalItem, g_finalRecStart, g_finalTail, &pos, &len);
+    if (!valid) {
+      // The provisional item found at stop may belong to an earlier pass, or a
+      // script may have edited it. Search again using the pass boundaries.
+      g_finalItem = findFinishedItem(g_finalRecStart, g_finalStop, nullptr, nullptr);
+      valid = g_finalItem &&
+              itemMatchesPass(g_finalItem, g_finalRecStart, g_finalTail, &pos, &len);
     }
-    g_calibBins.clear();
+    if (valid) {
+      lwsLog(false,
+          "final try=%d pos=%.6f len=%.6f end=%.6f liveTail=%.6f delta=%.6f",
+          g_finalTries, pos, len, pos + len, g_finalTail, (pos + len) - g_finalTail);
+      double shift = 0.0, corr = -2.0;
+      if (measureItemAlignment(g_finalItem, g_finalBins, g_finalStop, &shift, &corr)) {
+        if (std::abs(shift) <= 0.08 && corr > g_finalBestCorr) {
+          g_finalBestCorr = corr;
+          g_finalShift = shift;
+          g_finalShiftOk = true;
+        }
+      }
+    } else {
+      // Never learn a correction from an item that no longer looks like this
+      // pass: a trimmed or foreign take would teach the next recording a wrong
+      // offset, which is worse than keeping the previous one.
+      lwsLog(false, "final skip try=%d stop=%.6f rec=%.6f item=%p",
+          g_finalTries, g_finalStop, g_finalRecStart, (void*)g_finalItem);
+    }
+    if (g_finalTries >= 3) {
+      if (g_finalShiftOk) {
+        // The bins were anchored with g_finalBinsBias, so the new correction is
+        // that value plus the residual, not an accumulation of attempts.
+        g_alignBias = std::min(0.10, std::max(-0.10, g_finalBinsBias + g_finalShift));
+        saveAlignState();
+        lwsLog(false, "bias applied shift=%.6f corr=%.3f bias=%.6f",
+            g_finalShift, g_finalBestCorr, g_alignBias);
+      }
+      g_finalActive = false;
+      g_finalItem = nullptr;
+      g_finalBins.clear();
+      g_finalBins.shrink_to_fit();
+    }
   }
 
   if (isRec) {
+    // A backward transport jump means a loop pass restarted: start cleanly.
+    if (std::isfinite(g_lastRecPlayPos) && playPos >= 0.0 &&
+        playPos < g_lastRecPlayPos - 0.25) {
+      g_bins.clear();
+      g_coarseBinCount = 0;
+      g_recStartPos = playPos;
+      g_binsBias = g_alignBias;
+      g_curTimelinePos = playPos + recordLead() + g_binsBias;
+      g_pendingBackdate = true;
+      g_ringRead = g_ringWrite.load(std::memory_order_acquire);
+      g_audioDirty = true;
+    }
+    g_lastRecPlayPos = playPos;
+
+    uint64_t readBefore = g_ringRead;
     uint64_t w = g_ringWrite.load(std::memory_order_acquire);
     if (w > g_ringRead && (w - g_ringRead) > (uint64_t)kRingCap) {
       g_ringRead = w - kRingCap;
+    }
+    if (g_pendingBackdate && w > g_ringRead) {
+      // Prefer the transport stamp that the audio hook recorded with the first
+      // block of this pass. It is exact to one block, while the old fallback
+      // (newest block stamped at the tick position) rounded the whole pass to
+      // the 15 ms timer and could move it by a buffer. The bias still absorbs
+      // the constant difference between hook time and item audio.
+      bool anchored = false;
+      while (g_ringRead < w) {
+        const AudioPeakBlock& fb = g_peakRing[g_ringRead % kRingCap];
+        if (!std::isfinite(fb.stamp)) {
+          // No stamps (unusual): keep the old ring-based backdating.
+          double batch = 0.0;
+          for (uint64_t k = g_ringRead; k < w; ++k) batch += g_peakRing[k % kRingCap].dt;
+          g_curTimelinePos -= batch;
+          anchored = true;
+          lwsLog(false, "anchor fallback rec=%.6f batch=%.6f", g_recStartPos, batch);
+          break;
+        }
+        double t = fb.stamp + recordLead() + g_binsBias;
+        if (std::abs(t - g_recStartPos) >= 0.75) {
+          // Stamped for some other transport position (pre-roll or the pass
+          // before a loop jump): never let it into this pass.
+          ++g_ringRead;
+          continue;
+        }
+        g_curTimelinePos = t;
+        anchored = true;
+        lwsLog(false, "anchor stamp=%.6f rec=%.6f lead=%.6f bias=%.6f dt=%.6f",
+            fb.stamp, g_recStartPos, recordLead(), g_binsBias, fb.dt);
+        break;
+      }
+      if (anchored) g_pendingBackdate = false;
     }
     while (g_ringRead < w) {
       const AudioPeakBlock& blk = g_peakRing[g_ringRead % kRingCap];
@@ -565,6 +992,10 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
       g_curTimelinePos = bin.t1;
       ++g_ringRead;
     }
+    if (g_ringRead > readBefore) {
+      g_audioDirty = true;
+      compactOldBins();
+    }
     if (g_overlayHwnd) {
       ensureOverlayAttached();
       InvalidateRect(g_overlayHwnd, nullptr, FALSE);
@@ -573,17 +1004,14 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
 
   g_wasRec = isRec;
 }
-
 void WaveOverlay_Shutdown() {
   g_bins.clear();
-  g_calibBins.clear();
-  if (g_overlayHwnd && IsWindow(g_overlayHwnd)) {
-    DestroyWindow(g_overlayHwnd);
-    g_overlayHwnd = nullptr;
-  }
-  g_attachedTrackView = nullptr;
-  if (g_gdiplusToken) {
-    Gdiplus::GdiplusShutdown(g_gdiplusToken);
-    g_gdiplusToken = 0;
+  g_coarseBinCount = 0;
+  g_finalActive = false;
+  g_finalItem = nullptr;
+  g_finalBins.clear();
+  g_finalBins.shrink_to_fit();
+  if (g_overlayHwnd && IsWindowVisible(g_overlayHwnd)) {
+    ShowWindow(g_overlayHwnd, SW_HIDE);
   }
 }

@@ -8,11 +8,18 @@
 #define REAPERAPI_WANT_CountTracks
 #define REAPERAPI_WANT_CreateTakeAudioAccessor
 #define REAPERAPI_WANT_DestroyAudioAccessor
+#define REAPERAPI_WANT_GetActiveTake
 #define REAPERAPI_WANT_GetAudioAccessorSamples
+#define REAPERAPI_WANT_GetAudioAccessorStartTime
 #define REAPERAPI_WANT_GetCursorPosition
 #define REAPERAPI_WANT_GetExtState
 #define REAPERAPI_WANT_GetMainHwnd
 #define REAPERAPI_WANT_GetMediaItemInfo_Value
+#define REAPERAPI_WANT_GetMediaItemTake_Peaks
+#define REAPERAPI_WANT_GetMediaItemTake_Source
+#define REAPERAPI_WANT_GetMediaItemTakeInfo_Value
+#define REAPERAPI_WANT_GetMediaSourceNumChannels
+#define REAPERAPI_WANT_GetMediaSourceSampleRate
 #define REAPERAPI_WANT_GetMediaTrackInfo_Value
 #define REAPERAPI_WANT_GetNumAudioInputs
 #define REAPERAPI_WANT_GetOutputLatency
@@ -54,10 +61,8 @@ static bool g_enabled = true;
 static audio_hook_register_t g_audioHook{};
 static bool g_hookRegistered = false;
 static std::atomic<int> g_numAudioInputs{2};
-static std::atomic<uint64_t> g_audioCalls{0};
 
 static void OnAudioBuffer(bool isPost, int len, double srate, audio_hook_register_t* reg) {
-  g_audioCalls.fetch_add(1, std::memory_order_relaxed);
   if (isPost || !g_enabled || !reg || !reg->GetBuffer || len <= 0) return;
 
   int curState = GetPlayState();
@@ -76,6 +81,22 @@ static void OnAudioBuffer(bool isPost, int len, double srate, audio_hook_registe
 }
 
 static void CALLBACK TimerProc(HWND, UINT, UINT_PTR, DWORD) {
+  int curPlayState = GetPlayState();
+
+#ifdef __APPLE__
+  // Keep immediate transport transitions, but do only cheap GetPlayState calls
+  // on most idle ticks. Full maintenance runs about five times per second.
+  static int idleTicks = 0;
+  static int lastPlayState = -1;
+  bool isRec = (curPlayState & 4) != 0;
+  bool needsMaintenance = (g_enabled != g_hookRegistered);
+  if (!isRec && curPlayState == lastPlayState && !needsMaintenance) {
+    if (++idleTicks < 13) return;
+  }
+  idleTicks = 0;
+  lastPlayState = curPlayState;
+#endif
+
   int hwIn = GetNumAudioInputs();
   if (hwIn > 0) g_numAudioInputs.store(hwIn, std::memory_order_relaxed);
 
@@ -90,7 +111,6 @@ static void CALLBACK TimerProc(HWND, UINT, UINT_PTR, DWORD) {
     g_hookRegistered = false;
   }
 
-  int curPlayState = GetPlayState();
   double playPos = GetPlayPosition ? GetPlayPosition() : 0.0;
   WaveOverlay_Tick(curPlayState, playPos, g_enabled);
 }

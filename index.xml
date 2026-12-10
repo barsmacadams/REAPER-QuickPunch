@@ -64,12 +64,11 @@ Completely independent from REAPER QuickPunch (install either or both without co
 }]]></description>
         <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/plugins/LiveWaveScale/README.md</link>
       </metadata>
-      <version name="1.2" author="barsmacadams" time="2026-12-09T22:39:40Z">
-        <changelog><![CDATA[v1.2:
-- Keep REAPER's native play cursor visible by limiting the overlay's right edge (no duplicate cursor).
-- Smooth per-pixel waveform envelopes with a stable one-pixel silence baseline.
-- Prevent right-edge overdraw and diagonal connections across missing audio.
-- Anchor normal recordings to the exact edit-cursor start for more reliable alignment after seeking and zooming.
+      <version name="1.3" author="barsmacadams" time="2026-12-10T17:05:00Z">
+        <changelog><![CDATA[v1.3:
+- Align the live waveform with the finished recording item: each captured audio block is stamped with its transport position, the finished take is re-found and validated, and the best-correlation alignment (up to 3 attempts) is applied as a persistent bias.
+- Auto Strip Silence no longer trims the measured take (watcher delay adjusted to run after settlement).
+- Mirrored all macOS fixes to Windows x64.
 - Updated macOS Universal (arm64 + x86_64) and Windows x64 binaries.]]></changelog>
         <source platform="darwin" file="reaper_livewavescale.dylib">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/LiveWaveScale/macos/reaper_livewavescale.dylib</source>
         <source platform="win64" file="reaper_livewavescale-x64.dll">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/LiveWaveScale/windows/reaper_livewavescale-x64.dll</source>
