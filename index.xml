@@ -20,7 +20,7 @@ Current packages:\line
   </metadata>
 
   <category name="Extensions">
-    <reapack name="REAPER QuickPunch" type="extension" desc="REAPER QuickPunch (Pro Tools QuickPunch for REAPER: FLAC + WAV + Input FX)">
+    <reapack name="REAPER QuickPunch" type="extension" desc="QuickPunch (Pro Tools QuickPunch for REAPER: FLAC + WAV + Input FX)">
       <metadata>
         <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
 {\pard \ql \f0 \sa180 \li0 \fi0 {\b REAPER QuickPunch} (Extension)\line\line
@@ -52,7 +52,7 @@ To include Input FX in the pre-record buffer, enable Input Monitoring on the tra
         <source type="script" file="QuickPunch/QuickPunch Settings.lua">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/scripts/QuickPunch%20Settings.lua</source>
       </version>
     </reapack>
-    <reapack name="REAPER LiveWaveScale" type="extension" desc="REAPER LiveWaveScale (Pro Tools style live recording waveform scaling)">
+    <reapack name="REAPER LiveWaveScale" type="extension" desc="LiveWaveScale (Pro Tools style live recording waveform scaling)">
       <metadata>
         <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
 {\pard \ql \f0 \sa180 \li0 \fi0 {\b REAPER LiveWaveScale} — Pro Tools style live recording waveform scaling\line\line
@@ -76,7 +76,7 @@ Completely independent from REAPER QuickPunch (install either or both without co
   </category>
 
   <category name="Effects">
-    <reapack name="QuickPunch_InputFX_Tap" type="effect" desc="REAPER QuickPunch Input FX Tap (Post-Input-FX buffer tap)">
+    <reapack name="QuickPunch_InputFX_Tap" type="effect" desc="QuickPunch Input FX Tap (Post-Input-FX buffer tap)">
       <metadata>
         <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
 {\pard \ql \f0 \sa180 \li0 \fi0 {\b REAPER QuickPunch Input FX Tap} (Optional JSFX)\line\line
