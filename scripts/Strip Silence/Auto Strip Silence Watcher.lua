@@ -125,7 +125,10 @@ local function loop()
     -- The timeout is only a recovery path for an old/unloaded test plugin.
     local elapsed = now - rec_stop_time
     local quickpunch_enabled = reaper.GetExtState("QuickPunch", "enabled") == "1"
-    local quickpunch_ready = not quickpunch_enabled or elapsed >= 0.15
+    -- QuickPunch finalizes at >= 0.15s on a 30ms timer; wait >= 0.32s so Strip Silence
+    -- never races ahead of QuickPunch Finalize (and >= 0.25s for FLAC/peak flush otherwise).
+    local min_wait = quickpunch_enabled and 0.32 or 0.25
+    local quickpunch_ready = elapsed >= min_wait
     local lws_ready = true
     local lws_enabled = reaper.GetExtState("LiveWaveScale", "enabled") == "1"
     if lws_enabled then

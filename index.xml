@@ -210,6 +210,8 @@ Removes silence from selected audio items using a ReaImGui interface (requires R
         <changelog><![CDATA[v1.4:
 - Added Auto Strip Silence Watcher and a persistent Toggle action.
 - No artificial delay when LiveWaveScale is off; with QuickPunch/LiveWaveScale enabled, waits for their actual post-record handoff before processing.
+- Fixed race condition with QuickPunch Finalize: increased wait from 0.15s to 0.32s (QuickPunch-enabled) / 0.25s (otherwise) before Auto Strip Silence processes items, so Strip Silence Auto-apply no longer runs before QuickPunch Finalize.
+- Fixed unintended deletion of items from all tracks in manual mode: removed global `all_tracks_items` passage that was deleting short items from every track in the project, not just selected ones.
 - Strip Silence is non-destructive to source media: it splits items and removes silent segments, so Undo/Redo no longer fails with missing source files.
 - Companion scripts resolve their install directory automatically and work from ReaPack or a manual Scripts installation.]]></changelog>
         <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Strip%20Silence/Strip%20Silence.lua</source>

@@ -578,26 +578,6 @@ local function strip_silence()
         delete_short_items(settings.min_length, created_items)
     end
 
-    -- Дополнительный проход (только в ручном режиме): проверяем все айтемы на треках после обработки
-    if not is_headless_run then
-        local all_tracks_items = {}
-        local track_count = reaper.CountTracks(0)
-        for i = 0, track_count - 1 do
-            local track = reaper.GetTrack(0, i)
-            local item_count = reaper.CountTrackMediaItems(track)
-            for j = 0, item_count - 1 do
-                local item = reaper.GetTrackMediaItem(track, j)
-                if item and reaper.ValidatePtr2(0, item, "MediaItem*") then
-                    table.insert(all_tracks_items, item)
-                end
-            end
-        end
-
-        if #all_tracks_items > 0 then
-            delete_short_items(settings.min_length, all_tracks_items)
-        end
-    end
-
     reaper.Undo_EndBlock("Strip Silence - Remove silence and short items", -1)
     reaper.PreventUIRefresh(-1)
     reaper.UpdateArrange()
