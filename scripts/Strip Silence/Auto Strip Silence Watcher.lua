@@ -6,6 +6,13 @@ local ext_hb = "AutoStrip_WatcherHeartbeat"
 local _, script_path = reaper.get_action_context()
 local script_dir = script_path and script_path:match("^(.*[/\\])") or (reaper.GetResourcePath() .. "/Scripts/ChatGPT/")
 local strip_script = script_dir .. "Strip Silence.lua"
+local strip_file = io.open(strip_script, "r")
+if strip_file then
+    strip_file:close()
+else
+    -- Older ReaPack installs use the package name as the script filename.
+    strip_script = script_dir .. "Strip Silence (barsmacadams).lua"
+end
 
 local last_items = {}
 local items_initialized = false
