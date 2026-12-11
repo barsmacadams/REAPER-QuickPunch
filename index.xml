@@ -206,8 +206,8 @@ Removes silence from selected audio items using a ReaImGui interface (requires R
 }]]></description>
         <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Strip%20Silence/README.md</link>
       </metadata>
-      <version name="1.4" author="barsmacadams (based on Archie)" time="2026-12-11T02:01:58Z">
-        <changelog><![CDATA[v1.4:
+      <version name="1.4.1" author="barsmacadams (based on Archie)" time="2026-12-11T13:16:00Z">
+        <changelog><![CDATA[v1.4.1:
 - Added Auto Strip Silence Watcher and a persistent Toggle action.
 - No artificial delay when LiveWaveScale is off; with QuickPunch/LiveWaveScale enabled, waits for their actual post-record handoff before processing.
 - Fixed race condition with QuickPunch Finalize: increased wait from 0.15s to 0.32s (QuickPunch-enabled) / 0.25s (otherwise) before Auto Strip Silence processes items, so Strip Silence Auto-apply no longer runs before QuickPunch Finalize.
