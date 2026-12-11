@@ -29,7 +29,8 @@ Brings Pro Tools QuickPunch behavior to REAPER:\line
 - Drag the left edge of a recorded item left to recover missed audio.\line
 - Supports both WAV and FLAC (24-bit).\line
 - Sample-accurate cross-correlation seam alignment.\line
-- Zero CPU overhead when no compatible audio tracks are armed.\line\line
+- Zero CPU overhead when no compatible audio tracks are armed.\line
+- ReaImGui Settings with unlimited/fixed pre-record length and Full Undo / Save disk space modes.\line\line
 {\b Usage:}\line
 1. Enable in Options -> REAPER QuickPunch -> Enable QuickPunch (enabled by default).\line
 2. Press Play, then press Record on the fly, then Stop.\line
@@ -39,17 +40,16 @@ To include Input FX in the pre-record buffer, enable Input Monitoring on the tra
 }]]></description>
         <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/plugins/QuickPunch/README.md</link>
       </metadata>
-      <version name="1.0" author="barsmacadams" time="2026-12-09T03:45:00Z">
-        <changelog><![CDATA[v1.0:
-- REAPER QuickPunch submenu in Options and Extensions (Enable QuickPunch, Unlimited from Play start, Settings).
-- Unlimited pre-record from Play start (clamped strictly to Play start timeline position).
-- Multi-punch support in a single Play pass without silence padding.
-- Automatic cleanup of original pre-merge audio and .reapeaks files (1 file per take on disk).
-- Single clean "Recorded media" step in Undo History (Cmd+Z removes the take cleanly).
-- Native compiled binaries for macOS Universal (arm64 + x86_64) and Windows x64.]]></changelog>
+      <version name="1.4" author="barsmacadams" time="2026-12-11T02:01:58Z">
+        <changelog><![CDATA[v1.4:
+- New ReaImGui Settings window: unlimited/fixed pre-record length and two storage modes (the companion script is installed by ReaPack).
+- Full Undo (default) preserves the original and the QuickPunch -pre file, so Recorded media remains restorable.
+- Save disk space keeps only the -pre file; returning to Recorded media is intentionally unavailable in this mode.
+- QuickPunch Finalize is now a dedicated undo step, fixing Undo after Auto Strip Silence.
+- Windows x64 uses a statically linked MinGW runtime; macOS Universal and Windows x64 binaries updated.]]></changelog>
         <source platform="darwin" file="reaper_quickpunch.dylib">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/macos/reaper_quickpunch.dylib</source>
         <source platform="win64" file="reaper_quickpunch-x64.dll">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/windows/reaper_quickpunch-x64.dll</source>
-        <source platform="linux64" file="reaper_quickpunch-x86_64.so">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/linux/reaper_quickpunch-x86_64.so</source>
+        <source type="script" file="QuickPunch/QuickPunch Settings.lua">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/QuickPunch/scripts/QuickPunch%20Settings.lua</source>
       </version>
     </reapack>
     <reapack name="REAPER LiveWaveScale" type="extension" desc="REAPER LiveWaveScale (Pro Tools style live recording waveform scaling)">
@@ -64,12 +64,11 @@ Completely independent from REAPER QuickPunch (install either or both without co
 }]]></description>
         <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/plugins/LiveWaveScale/README.md</link>
       </metadata>
-      <version name="1.3" author="barsmacadams" time="2026-12-10T17:05:00Z">
-        <changelog><![CDATA[v1.3:
-- Align the live waveform with the finished recording item: each captured audio block is stamped with its transport position, the finished take is re-found and validated, and the best-correlation alignment (up to 3 attempts) is applied as a persistent bias.
-- Reject trimmed or foreign items when learning alignment, so Auto Strip Silence or manual edits cannot corrupt the persistent calibration.
-- Mirrored all macOS fixes to Windows x64.
-- Updated macOS Universal (arm64 + x86_64) and Windows x64 binaries.]]></changelog>
+      <version name="1.4" author="barsmacadams" time="2026-12-11T02:01:58Z">
+        <changelog><![CDATA[v1.4:
+- Faster post-record correlation (three checks at about +0.20/+0.25/+0.30 s) without skipping timer ticks while settlement is active.
+- Added a recordToken/recordDone handoff so the updated Auto Strip Silence watcher can run immediately after alignment instead of waiting a fixed 1.5 seconds.
+- The same post-record behavior is mirrored in the macOS Universal and Windows x64 builds.]]></changelog>
         <source platform="darwin" file="reaper_livewavescale.dylib">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/LiveWaveScale/macos/reaper_livewavescale.dylib</source>
         <source platform="win64" file="reaper_livewavescale-x64.dll">https://github.com/barsmacadams/REAPER-Tools/raw/main/plugins/LiveWaveScale/windows/reaper_livewavescale-x64.dll</source>
       </version>
@@ -203,13 +202,19 @@ Modified version of {\b Go To Timecode} by original author {\b AZ}.\line\line
       <metadata>
         <description><![CDATA[{\rtf1\ansi\deff0{\fonttbl{\f0 \fswiss Helvetica;}}
 {\pard \ql \f0 \sa180 \li0 \fi0 {\b Strip Silence (barsmacadams)} (Lua Script)\line\line
-Removes silence from selected audio items using a ReaImGui interface (requires ReaImGui extension). Built on Arc audio engine by Archie.\line}
+Removes silence from selected audio items using a ReaImGui interface (requires ReaImGui extension). Built on Arc audio engine by Archie. Includes an optional Auto Strip watcher with QuickPunch/LiveWaveScale coordination and non-destructive item splitting.\line}
 }]]></description>
         <link rel="website">https://github.com/barsmacadams/REAPER-Tools/blob/main/scripts/Strip%20Silence/README.md</link>
       </metadata>
-      <version name="1.0" author="barsmacadams (based on Archie)" time="2026-12-08T13:20:00Z">
-        <changelog><![CDATA[Initial release: ReaImGui Strip Silence with reset button.]]></changelog>
+      <version name="1.4" author="barsmacadams (based on Archie)" time="2026-12-11T02:01:58Z">
+        <changelog><![CDATA[v1.4:
+- Added Auto Strip Silence Watcher and a persistent Toggle action.
+- No artificial delay when LiveWaveScale is off; with QuickPunch/LiveWaveScale enabled, waits for their actual post-record handoff before processing.
+- Strip Silence is non-destructive to source media: it splits items and removes silent segments, so Undo/Redo no longer fails with missing source files.
+- Companion scripts resolve their install directory automatically and work from ReaPack or a manual Scripts installation.]]></changelog>
         <source main="main">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Strip%20Silence/Strip%20Silence.lua</source>
+        <source file="Auto Strip Silence Watcher.lua">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Strip%20Silence/Auto%20Strip%20Silence%20Watcher.lua</source>
+        <source main="main" file="Toggle Auto Strip Silence.lua">https://github.com/barsmacadams/REAPER-Tools/raw/main/scripts/Strip%20Silence/Toggle%20Auto%20Strip%20Silence.lua</source>
       </version>
     </reapack>
   </category>

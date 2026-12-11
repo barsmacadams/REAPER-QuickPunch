@@ -20,6 +20,10 @@ elseif(WIN32)
   add_library(reaper_quickpunch SHARED
     src/main.cpp
   )
+  if(MINGW)
+    # Install as a single DLL without MinGW runtime dependencies.
+    target_link_options(reaper_quickpunch PRIVATE -static)
+  endif()
   set_target_properties(reaper_quickpunch PROPERTIES
     PREFIX ""
     OUTPUT_NAME "reaper_quickpunch-x64"

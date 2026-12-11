@@ -2,6 +2,11 @@
 
 -- Переключатель GUI
 local show_gui = 1 -- 1 = показывать GUI, 0 = сразу применять без GUI
+local headless_once = reaper.GetExtState("ChatGPT", "StripSilence_HeadlessOnce") == "1"
+local is_headless_run = headless_once
+if headless_once then
+    reaper.SetExtState("ChatGPT", "StripSilence_HeadlessOnce", "0", false)
+end
 
 -- Встроенная библиотека функций
 local Arc = {};
@@ -20,7 +25,7 @@ end
 --- 118 ---- GetSampleNumberPosValue(take,SkipNumberOfSamplesPerChannel,true,true,true); ----
 function Arc.GetSampleNumberPosValue(take,SkipNumberOfSamplesPerChannel,FeelVolumeOfItem,FeelVolumeOfTake,FeelVolumeOfEnvelopeItem)
     if not take or reaper.TakeIsMIDI(take)then return false,false,false,false,false,false,false end;
-    ------------------------------------------------------------------------------------------  
+    ------------------------------------------------------------------------------------------
     if not tonumber(SkipNumberOfSamplesPerChannel) then SkipNumberOfSamplesPerChannel = 0 end;
     SkipNumberOfSamplesPerChannel = math.floor(SkipNumberOfSamplesPerChannel+0.5);
     ------------------------------------------------
@@ -99,7 +104,7 @@ function Arc.GetSampleNumberPosValue(take,SkipNumberOfSamplesPerChannel,FeelVolu
                        Sample_max_all_channels = Sample_max_all_channels * value;
                    end;
                 end;
-            end; 
+            end;
 
             -- / min max sample from all channels /------------
             Sample_min[#Sample_min+1] = Sample_min_all_channels;
@@ -114,7 +119,7 @@ function Arc.GetSampleNumberPosValue(take,SkipNumberOfSamplesPerChannel,FeelVolu
 
             --- GetTime ------------------------------------------------------------------------
             TimeSample[#TimeSample+1] = SamplePointNumb/samplerate/PlayRate_Original + item_pos;
-                            
+
             --- End Of Element, To Complete Cycle ---------------------------------------------
            if TimeSample[#TimeSample] > Item_len_Original + item_pos then breakX = 1 break end;
            ------------------------------------------------------------------------------------
@@ -128,7 +133,7 @@ function Arc.GetSampleNumberPosValue(take,SkipNumberOfSamplesPerChannel,FeelVolu
     reaper.SetMediaItemInfo_Value(item,"D_LENGTH",item_len / PlayRate_Original);
     reaper.SetMediaItemTakeInfo_Value(take,"D_PLAYRATE",PlayRate_Original);
     -----------------------------------------------------------------------
-    TimeSample[1] = item_pos; 
+    TimeSample[1] = item_pos;
     TimeSample[#TimeSample] = item_pos + Item_len_Original;
     -----------------------------------------------------------------------------
     return CountSamples_AllChannels,CountSamples_OneChannel,NumberSamplesAllChan,
@@ -176,28 +181,28 @@ local function update_script_values(new_settings)
     -- Получаем путь к текущему скрипту
     local _, script_path = reaper.get_action_context()
     if not script_path then return false end
-    
+
     -- Читаем содержимое скрипта
     local file = io.open(script_path, "r")
     if not file then return false end
-    
+
     local content = file:read("*a")
     file:close()
-    
+
     -- Обновляем значения в содержимом
     for key, value in pairs(new_settings) do
         local pattern = key .. "%s*=%s*([%-%d%.]+)"
         local replacement = key .. " = " .. tostring(value)
         content = content:gsub(pattern, replacement)
     end
-    
+
     -- Перезаписываем файл
     file = io.open(script_path, "w")
     if not file then return false end
-    
+
     file:write(content)
     file:close()
-    
+
     return true
 end
 
@@ -210,16 +215,16 @@ local DATA = { should_close = false }
 -- Функция проверки пересечения айтемов
 local function get_item_crossfade_zones(item)
     if not item or not reaper.ValidatePtr2(0, item, "MediaItem*") then return {} end
-    
+
     local zones = {}
     local item_pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
     local item_len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
     local item_end = item_pos + item_len
-    
+
     -- Получаем все соседние айтемы на той же дорожке
     local track = reaper.GetMediaItem_Track(item)
     if not track then return zones end
-    
+
     local item_count = reaper.CountTrackMediaItems(track)
     for i = 0, item_count - 1 do
         local other_item = reaper.GetTrackMediaItem(track, i)
@@ -227,29 +232,29 @@ local function get_item_crossfade_zones(item)
             local other_pos = reaper.GetMediaItemInfo_Value(other_item, "D_POSITION")
             local other_len = reaper.GetMediaItemInfo_Value(other_item, "D_LENGTH")
             local other_end = other_pos + other_len
-            
+
             -- Проверяем пересечение
             if (item_end > other_pos and item_end < other_end) or (other_end > item_pos and other_end < item_end) then
                 local crossfade_start = math.max(item_pos, other_pos)
                 local crossfade_end = math.min(item_end, other_end)
-                
+
                 -- Добавляем небольшую буферную зону (10ms)
                 local buffer = 0.01
                 table.insert(zones, {start = crossfade_start - buffer, end_pos = crossfade_end + buffer})
             end
         end
     end
-    
+
     return zones
 end
 
 -- Функция удаления коротких айтемов
 local function delete_short_items(min_length, specific_items)
     if min_length <= 0 then return 0 end -- Если 0, не удаляем
-    
+
     local items_to_check = {}
     local deleted_count = 0
-    
+
     if specific_items then
         -- Проверяем конкретные айтемы
         items_to_check = specific_items
@@ -257,7 +262,7 @@ local function delete_short_items(min_length, specific_items)
         -- Проверяем все выбранные айтемы
         local CountSelItem = reaper.CountSelectedMediaItems(0)
         if CountSelItem == 0 then return 0 end
-        
+
         for i = 0, CountSelItem - 1 do
             local item = reaper.GetSelectedMediaItem(0, i)
             if item and reaper.ValidatePtr2(0, item, "MediaItem*") then
@@ -265,9 +270,9 @@ local function delete_short_items(min_length, specific_items)
             end
         end
     end
-    
+
     if #items_to_check == 0 then return 0 end
-    
+
     -- Проходим по айтемам в обратном порядке
     for i = #items_to_check, 1, -1 do
         local item = items_to_check[i]
@@ -280,26 +285,26 @@ local function delete_short_items(min_length, specific_items)
                     is_muted = reaper.GetMediaItemTakeInfo_Value(take, "B_MUTE") > 0
                 end
             end
-            
+
             if not is_muted then
                 local item_len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
-                
+
                 -- Проверяем длину айтема
                 if item_len <= min_length then
                     -- Проверяем, не находится ли айтем в зоне пересечения
                     local crossfade_zones = get_item_crossfade_zones(item)
                     local should_delete = true
-                    
+
                     local item_pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
                     local item_end = item_pos + item_len
-                    
+
                     for _, zone in ipairs(crossfade_zones) do
                         if item_pos < zone.end_pos and item_end > zone.start then
                             should_delete = false
                             break
                         end
                     end
-                    
+
                     if should_delete then
                         reaper.DeleteTrackMediaItem(reaper.GetMediaItem_Track(item), item)
                         deleted_count = deleted_count + 1
@@ -308,24 +313,81 @@ local function delete_short_items(min_length, specific_items)
             end
         end
     end
-    
+
     if deleted_count > 0 then
         reaper.UpdateArrange()
     end
-    
+
     return deleted_count
+end
+
+-- Вычисление точных пиков по 10-мс окнам без пропуска сэмплов
+local function get_block_peaks_10ms(item, take)
+    local src = reaper.GetMediaItemTake_Source(take)
+    local sr = src and reaper.GetMediaSourceSampleRate(src) or 0
+    if sr < 8000 then sr = 48000 end
+    local scan_sr = math.min(48000, math.floor(sr))
+    local item_pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
+    local item_len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+    if item_len <= 0 then return nil, nil end
+
+    local acc = reaper.CreateTakeAudioAccessor(take)
+    if not acc then return nil, nil end
+
+    local step_samp = math.max(1, math.floor(scan_sr / 100 + 0.5))
+    local chunk_bins = 100 -- 1 секунда за раз
+    local chunk_samp = step_samp * chunk_bins
+    local buf = reaper.new_array(chunk_samp)
+
+    local Sample_max = {}
+    local TimeSample = {}
+    local t = 0.0
+    local idx = 0
+    local global_max = 0.0
+    local total_samp = 0
+
+    while t < item_len do
+        local rem_samp = math.max(1, math.floor((item_len - t) * scan_sr + 0.5))
+        local n = math.min(chunk_samp, rem_samp)
+        buf.clear()
+        local ok = reaper.GetAudioAccessorSamples(acc, scan_sr, 1, t, n, buf)
+        if ok > 0 then
+            local offset = 0
+            while offset < n do
+                local bin_end = math.min(n, offset + step_samp)
+                local bin_pk = 0.0
+                for s = offset + 1, bin_end do
+                    local v = math.abs(buf[s])
+                    if v > bin_pk then bin_pk = v end
+                end
+                if bin_pk > global_max then global_max = bin_pk end
+                idx = idx + 1
+                Sample_max[idx] = bin_pk
+                TimeSample[idx] = item_pos + t + (offset / scan_sr)
+                offset = bin_end
+            end
+            total_samp = total_samp + n
+        end
+        t = t + (n / scan_sr)
+    end
+
+    reaper.DestroyAudioAccessor(acc)
+    if total_samp == 0 or global_max == 0.0 or #TimeSample == 0 then
+        return nil, nil
+    end
+    return Sample_max, TimeSample
 end
 
 -- Функция удаления тишины
 local function strip_silence()
     reaper.PreventUIRefresh(1)
     reaper.Undo_BeginBlock()
-    
+
     local CountSelItem = reaper.CountSelectedMediaItems(0)
-    if CountSelItem == 0 then 
+    if CountSelItem == 0 then
         reaper.Undo_EndBlock("Strip Silence - No items selected", -1)
         reaper.PreventUIRefresh(-1)
-        return 
+        return
     end
 
     -- Используем текущие значения из глобальной таблица settings
@@ -364,7 +426,7 @@ local function strip_silence()
     for i = CountSelItem - 1, 0, -1 do
         local Selitem = reaper.GetSelectedMediaItem(0, i)
         if not Selitem or not reaper.ValidatePtr2(0, Selitem, "MediaItem*") then goto continue end
-        
+
         -- Проверяем, не замьючен ли айтем или его активный тейк
         local is_muted = reaper.GetMediaItemInfo_Value(Selitem, "B_MUTE") > 0
         if not is_muted then
@@ -374,19 +436,18 @@ local function strip_silence()
             end
         end
         if is_muted then goto continue end
-        
+
         local take = reaper.GetActiveTake(Selitem)
         if not take then goto continue end
-        
+
         -- Получаем зоны пересечения для этого айтема
         local crossfade_zones = get_item_crossfade_zones(Selitem)
-        
-        local source = reaper.GetMediaItemTake_Source(take)
-        local samples_skip = reaper.GetMediaSourceSampleRate(source) / 100
-        local CountSamples_AllChannels, CountSamples_OneChannel, NumberSamplesAllChan, NumberSamplesOneChan, Sample_min, Sample_max, TimeSample = Arc.GetSampleNumberPosValue(take, samples_skip, true, true, true)
+
+        local Sample_max, TimeSample = get_block_peaks_10ms(Selitem, take)
+        if not Sample_max or not TimeSample then goto continue end
 
         local zeroPeak, PosRight, rightEdge
-        
+
         for j = #TimeSample, 1, -1 do
             if Sample_max[j] < ValInDB and j ~= 1 then
                 if not PosRight then PosRight = j end
@@ -417,7 +478,7 @@ local function strip_silence()
                         local original_pos = original_data.position
                         local original_len = original_data.length
                         local original_end = original_pos + original_len
-                        
+
                         if j == 1 then
                             item_Sp_Left = Selitem
                         else
@@ -451,7 +512,7 @@ local function strip_silence()
                                     position = reaper.GetMediaItemInfo_Value(item_Sp, "D_POSITION"),
                                     length = reaper.GetMediaItemInfo_Value(item_Sp, "D_LENGTH")
                                 }
-                                
+
                                 -- Проверяем ЛЕВУЮ границу (fade-in) отдельно
                                 local item_Sp_pos = reaper.GetMediaItemInfo_Value(item_Sp, "D_POSITION")
                                 if math.abs(item_Sp_pos - original_pos) > 0.001 then
@@ -461,18 +522,20 @@ local function strip_silence()
                                     -- Левая граница не изменилась - сохраняем оригинальный fade-in
                                     reaper.SetMediaItemInfo_Value(item_Sp, "D_FADEINLEN", original_data.fadein)
                                 end
-                                
+
                                 -- Проверяем ПРАВУЮ границу (fade-out) отдельно
                                 local item_Sp_end = item_Sp_pos + reaper.GetMediaItemInfo_Value(item_Sp, "D_LENGTH")
                                 if math.abs(item_Sp_end - original_end) > 0.001 then
                                     -- Правая граница изменилась - применяем новый fade-out
                                     reaper.SetMediaItemInfo_Value(item_Sp, "D_FADEOUTLEN", FadeOut)
+                                    reaper.SetMediaItemInfo_Value(item_Sp, "C_FADEOUTSHAPE", 5)
+                                    reaper.SetMediaItemInfo_Value(item_Sp, "D_FADEOUTDIR", 0)
                                 else
                                     -- Правая граница не изменилась - сохраняем оригинальный fade-out
                                     reaper.SetMediaItemInfo_Value(item_Sp, "D_FADEOUTLEN", original_data.fadeout)
                                 end
                             end
-                            
+
                             if item_Sp_Left then
                                 -- Проверяем ЛЕВУЮ границу (fade-in) отдельно для item_Sp_Left
                                 local item_Sp_Left_pos = reaper.GetMediaItemInfo_Value(item_Sp_Left, "D_POSITION")
@@ -483,12 +546,14 @@ local function strip_silence()
                                     -- Левая граница не изменилась - сохраняем оригинальный fade-in
                                     reaper.SetMediaItemInfo_Value(item_Sp_Left, "D_FADEINLEN", original_data.fadein)
                                 end
-                                
+
                                 -- Проверяем ПРАВУЮ границу (fade-out) отдельно для item_Sp_Left
                                 local item_Sp_Left_end = item_Sp_Left_pos + reaper.GetMediaItemInfo_Value(item_Sp_Left, "D_LENGTH")
                                 if math.abs(item_Sp_Left_end - original_end) > 0.001 then
                                     -- Правая граница изменилась - применяем новый fade-out
                                     reaper.SetMediaItemInfo_Value(item_Sp_Left, "D_FADEOUTLEN", FadeOut)
+                                    reaper.SetMediaItemInfo_Value(item_Sp_Left, "C_FADEOUTSHAPE", 5)
+                                    reaper.SetMediaItemInfo_Value(item_Sp_Left, "D_FADEOUTDIR", 0)
                                 else
                                     -- Правая граница не изменилась - сохраняем оригинальный fade-out
                                     reaper.SetMediaItemInfo_Value(item_Sp_Left, "D_FADEOUTLEN", original_data.fadeout)
@@ -504,7 +569,7 @@ local function strip_silence()
                 zeroPeak = 0
             end
         end
-        
+
         ::continue::
     end
 
@@ -513,22 +578,24 @@ local function strip_silence()
         delete_short_items(settings.min_length, created_items)
     end
 
-    -- Дополнительный проход: проверяем все айтемы на треках после обработки
-    local all_tracks_items = {}
-    local track_count = reaper.CountTracks(0)
-    for i = 0, track_count - 1 do
-        local track = reaper.GetTrack(0, i)
-        local item_count = reaper.CountTrackMediaItems(track)
-        for j = 0, item_count - 1 do
-            local item = reaper.GetTrackMediaItem(track, j)
-            if item and reaper.ValidatePtr2(0, item, "MediaItem*") then
-                table.insert(all_tracks_items, item)
+    -- Дополнительный проход (только в ручном режиме): проверяем все айтемы на треках после обработки
+    if not is_headless_run then
+        local all_tracks_items = {}
+        local track_count = reaper.CountTracks(0)
+        for i = 0, track_count - 1 do
+            local track = reaper.GetTrack(0, i)
+            local item_count = reaper.CountTrackMediaItems(track)
+            for j = 0, item_count - 1 do
+                local item = reaper.GetTrackMediaItem(track, j)
+                if item and reaper.ValidatePtr2(0, item, "MediaItem*") then
+                    table.insert(all_tracks_items, item)
+                end
             end
         end
-    end
-    
-    if #all_tracks_items > 0 then
-        delete_short_items(settings.min_length, all_tracks_items)
+
+        if #all_tracks_items > 0 then
+            delete_short_items(settings.min_length, all_tracks_items)
+        end
     end
 
     reaper.Undo_EndBlock("Strip Silence - Remove silence and short items", -1)
@@ -538,8 +605,8 @@ end
 
 -- Отрисовка GUI
 local function draw_gui()
-    if DATA.should_close then 
-        return false 
+    if DATA.should_close then
+        return false
     end
 
     local window_flags = reaper.ImGui_WindowFlags_None()
@@ -547,11 +614,11 @@ local function draw_gui()
     reaper.ImGui_SetNextWindowSize(ctx, 300, 320, reaper.ImGui_Cond_FirstUseEver())
 
     local visible, open = reaper.ImGui_Begin(ctx, "Strip Silence", true, window_flags)
-    if not visible then 
+    if not visible then
         if not open then
             DATA.should_close = true
         end
-        return open 
+        return open
     end
 
     -- Esc закрывает
@@ -572,8 +639,8 @@ local function draw_gui()
     reaper.ImGui_Text(ctx, "Threshold (dB)")
     reaper.ImGui_PushItemWidth(ctx, -1)
     local changed, new_threshold = reaper.ImGui_InputDouble(ctx, "##Threshold", settings.threshold, 0, 0, '%.1f')
-    if changed then 
-        settings.threshold = new_threshold 
+    if changed then
+        settings.threshold = new_threshold
         -- Сохраняем настройки и обновляем скрипт
         save_settings(settings)
         update_script_values(settings)
@@ -581,32 +648,32 @@ local function draw_gui()
 
     reaper.ImGui_Text(ctx, "Left Gap (ms)")
     local changed, new_left_gap = reaper.ImGui_InputInt(ctx, "##LeftGap", settings.left_gap, 0, 0)
-    if changed then 
-        settings.left_gap = new_left_gap 
+    if changed then
+        settings.left_gap = new_left_gap
         save_settings(settings)
         update_script_values(settings)
     end
 
     reaper.ImGui_Text(ctx, "Right Gap (ms)")
     local changed, new_right_gap = reaper.ImGui_InputInt(ctx, "##RightGap", settings.right_gap, 0, 0)
-    if changed then 
-        settings.right_gap = new_right_gap 
+    if changed then
+        settings.right_gap = new_right_gap
         save_settings(settings)
         update_script_values(settings)
     end
 
     reaper.ImGui_Text(ctx, "Fade In (ms)")
     local changed, new_fade_in = reaper.ImGui_InputInt(ctx, "##FadeIn", settings.fade_in, 0, 0)
-    if changed then 
-        settings.fade_in = new_fade_in 
+    if changed then
+        settings.fade_in = new_fade_in
         save_settings(settings)
         update_script_values(settings)
     end
 
     reaper.ImGui_Text(ctx, "Fade Out (ms)")
     local changed, new_fade_out = reaper.ImGui_InputInt(ctx, "##FadeOut", settings.fade_out, 0, 0)
-    if changed then 
-        settings.fade_out = new_fade_out 
+    if changed then
+        settings.fade_out = new_fade_out
         save_settings(settings)
         update_script_values(settings)
     end
@@ -614,19 +681,19 @@ local function draw_gui()
     reaper.ImGui_Text(ctx, "Delete items <= (s)")
     reaper.ImGui_PushItemWidth(ctx, -1)
     local changed, new_min_length = reaper.ImGui_InputDouble(ctx, "##MinLength", settings.min_length, 0, 0, '%.3f')
-    if changed then 
-        settings.min_length = new_min_length 
+    if changed then
+        settings.min_length = new_min_length
         save_settings(settings)
         update_script_values(settings)
     end
-    
+
     reaper.ImGui_Dummy(ctx, 0, 5)
-    
+
     -- Кнопки Apply и Reset в одном ряду
     local btn_w = 120
     local reset_btn_w = 30
     local total_width = btn_w + reset_btn_w + 10 -- 10 - отступ между кнопками
-    
+
     reaper.ImGui_SetCursorPosX(ctx, (reaper.ImGui_GetWindowWidth(ctx) - total_width) / 2)
 
     local enter_pressed = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter()) or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_KeypadEnter())
@@ -638,7 +705,7 @@ local function draw_gui()
     end
 
     reaper.ImGui_SameLine(ctx)
-    
+
     -- Маленькая квадратная кнопка Reset (R) - фиолетовый цвет
     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), 0x80000080) -- Фиолетовый цвет для кнопки
     if reaper.ImGui_Button(ctx, "R", reset_btn_w, 0) then
@@ -646,7 +713,7 @@ local function draw_gui()
         update_script_values(settings)
     end
     reaper.ImGui_PopStyleColor(ctx)
-    
+
     if reaper.ImGui_IsItemHovered(ctx) then
         reaper.ImGui_SetTooltip(ctx, "Reset to default values")
     end
@@ -665,7 +732,80 @@ local function main_loop()
     end
 end
 
+local function remove_pure_silent_items(peak_thresh_db, rms_thresh_db)
+    local peak_lim = 10 ^ (peak_thresh_db / 20)
+    local rms_lim = 10 ^ (rms_thresh_db / 20)
+    local cnt = reaper.CountSelectedMediaItems(0)
+    for idx = cnt - 1, 0, -1 do
+        local item = reaper.GetSelectedMediaItem(0, idx)
+        if item and reaper.ValidatePtr2(0, item, "MediaItem*") then
+            local take = reaper.GetActiveTake(item)
+            if take and not reaper.TakeIsMIDI(take) then
+                local src = reaper.GetMediaItemTake_Source(take)
+                local sr = src and reaper.GetMediaSourceSampleRate(src) or 0
+                local nch = src and reaper.GetMediaSourceNumChannels(src) or 0
+                local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+                if sr >= 8000 and nch >= 1 and len > 0 then
+                    local acc = reaper.CreateTakeAudioAccessor(take)
+                    if acc then
+                        local gain = reaper.GetMediaItemInfo_Value(item, "D_VOL") * reaper.GetMediaItemTakeInfo_Value(take, "D_VOL")
+                        local max_pk = 0.0
+                        local sum_sq = 0.0
+                        local total_samp = 0
+                        local scan_sr = math.min(48000, math.floor(sr))
+                        local chunk = scan_sr
+                        local buf = reaper.new_array(chunk)
+                        local t = 0.0
+                        while t < len do
+                            local n = math.min(chunk, math.max(1, math.floor((len - t) * scan_sr + 0.5)))
+                            buf.clear()
+                            local ok = reaper.GetAudioAccessorSamples(acc, scan_sr, 1, t, n, buf)
+                            if ok > 0 then
+                                for s = 1, n do
+                                    local v = math.abs(buf[s]) * gain
+                                    if v > max_pk then max_pk = v end
+                                    sum_sq = sum_sq + v * v
+                                end
+                                total_samp = total_samp + n
+                            end
+                            t = t + (n / scan_sr)
+                        end
+                        reaper.DestroyAudioAccessor(acc)
+                        if total_samp > 0 and max_pk > 0.0 then
+                            local rms = math.sqrt(sum_sq / total_samp)
+                            local del = (max_pk < peak_lim and rms < rms_lim)
+                            if del then
+                                reaper.DeleteTrackMediaItem(reaper.GetMediaItem_Track(item), item)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- Старт
+if headless_once then
+    -- Бережный пресет для авто-применения из Region Tracker (не меняет настройки ручного GUI)
+    -- 1) Сначала удаляем целиком тихие/фоновые айтемы (пик < -50 dB или RMS < -56 dB)
+    reaper.Undo_BeginBlock()
+    remove_pure_silent_items(-50.0, -56.0)
+    if reaper.CountSelectedMediaItems(0) > 0 then
+        -- 2) Для айтемов с речью: шаг анализа = 10 мс (left_gap=15 -> 150 мс, right_gap=45 -> 450 мс)
+        settings.threshold = -62.0
+        settings.left_gap = 15
+        settings.right_gap = 45
+        settings.fade_in = 25
+        settings.fade_out = 250
+        settings.min_length = 0.020
+        strip_silence()
+    end
+    reaper.Undo_EndBlock("Strip Silence Auto-apply", -1)
+    reaper.UpdateArrange()
+    return
+end
+
 if show_gui == 0 then
     strip_silence()
     return

@@ -8,6 +8,7 @@
 
 #define REAPERAPI_MINIMAL
 #define REAPERAPI_WANT_AddExtensionsMainMenu
+#define REAPERAPI_WANT_AddRemoveReaScript
 #define REAPERAPI_WANT_Audio_RegHardwareHook
 #define REAPERAPI_WANT_CountTakes
 #define REAPERAPI_WANT_CountTrackMediaItems
@@ -23,11 +24,13 @@
 #define REAPERAPI_WANT_GetNumAudioInputs
 #define REAPERAPI_WANT_GetPlayPosition2
 #define REAPERAPI_WANT_GetPlayState
+#define REAPERAPI_WANT_GetResourcePath
 #define REAPERAPI_WANT_GetSetMediaItemTakeInfo
 #define REAPERAPI_WANT_GetTake
 #define REAPERAPI_WANT_GetTrack
 #define REAPERAPI_WANT_GetTrackMediaItem
 #define REAPERAPI_WANT_GetUserInputs
+#define REAPERAPI_WANT_Main_OnCommand
 #define REAPERAPI_WANT_MarkProjectDirty
 #define REAPERAPI_WANT_PCM_Sink_CreateEx
 #define REAPERAPI_WANT_PCM_Source_BuildPeaks
@@ -39,6 +42,8 @@
 #define REAPERAPI_WANT_TrackFX_GetFXName
 #define REAPERAPI_WANT_TrackFX_GetOffline
 #define REAPERAPI_WANT_TrackFX_GetRecCount
+#define REAPERAPI_WANT_Undo_BeginBlock
+#define REAPERAPI_WANT_Undo_EndBlock
 #define REAPERAPI_WANT_UpdateArrange
 #define REAPERAPI_WANT_time_precise
 
@@ -71,15 +76,32 @@ static const char* EXT_SEC = "QuickPunch";
 static const char* EXT_KEY_ENABLED = "enabled";
 static const char* EXT_KEY_LEN = "seconds";
 static const char* EXT_KEY_UNLIMITED = "unlimited_from_play";
+static const char* EXT_KEY_KEEP_ORIGINAL = "keep_original";
 
 static bool g_enabled = true;
 static bool g_unlimitedFromPlay = true; // true = capture everything from Play start
 static double g_preSeconds = 10.0;      // used when g_unlimitedFromPlay == false (0.1 .. 300.0)
+static bool g_keepOriginal = true;      // Full Undo is always the default
 
 // Registered command IDs
 static int g_cmdToggle = 0;
 static int g_cmdUnlimited = 0;
 static int g_cmdSetLen = 0;
+
+static void loadSettings() {
+  if (!GetExtState) return;
+  const char* enStr = GetExtState(EXT_SEC, EXT_KEY_ENABLED);
+  if (enStr && enStr[0]) g_enabled = (strcmp(enStr, "0") != 0);
+  const char* unlimStr = GetExtState(EXT_SEC, EXT_KEY_UNLIMITED);
+  if (unlimStr && unlimStr[0]) g_unlimitedFromPlay = (strcmp(unlimStr, "0") != 0);
+  const char* lenStr = GetExtState(EXT_SEC, EXT_KEY_LEN);
+  if (lenStr && lenStr[0]) {
+    double v = atof(lenStr);
+    if (v >= 0.1 && v <= 300.0) g_preSeconds = v;
+  }
+  const char* keepStr = GetExtState(EXT_SEC, EXT_KEY_KEEP_ORIGINAL);
+  if (keepStr && keepStr[0]) g_keepOriginal = (strcmp(keepStr, "0") != 0);
+}
 
 // gmem function pointers resolved from REAPER
 typedef const char* (*gmem_attach_fn)(const char* name);
@@ -264,7 +286,8 @@ static PCM_sink* createSinkForPath(ReaProject* proj, const std::string& outPath,
   return PCM_Sink_CreateEx(proj, outPath.c_str(), (const char*)wavCfg, sizeof(wavCfg), nch, srate, true);
 }
 
-static bool processNewTake(ReaProject* proj, const TrackSnap& ts, MediaItem* item, MediaItem_Take* take) {
+static bool processNewTake(ReaProject* proj, const TrackSnap& ts, MediaItem* item,
+                           MediaItem_Take* take, bool* undoOpen) {
   if (!item || !take) return false;
   PCM_source* origSrc = (PCM_source*)GetSetMediaItemTakeInfo(take, "P_SOURCE", nullptr);
   if (!origSrc) return false;
@@ -499,45 +522,55 @@ static bool processNewTake(ReaProject* proj, const TrackSnap& ts, MediaItem* ite
   double playRate = GetMediaItemTakeInfo_Value(take, "D_PLAYRATE");
   if (playRate <= 0.0) playRate = 1.0;
 
+  // Group every changed take from this punch in one undo step, but do not add
+  // an empty step when there was no pre-roll or no compatible new take.
+  if (undoOpen && !*undoOpen) {
+    Undo_BeginBlock();
+    *undoOpen = true;
+  }
   GetSetMediaItemTakeInfo(take, "P_SOURCE", newSrc);
   SetMediaItemTakeInfo_Value(take, "D_STARTOFFS", oldStartOffs + actualPreSec * playRate);
   PCM_Source_BuildPeaks(newSrc, 0);
 
-  // Remove original file and its peak cache if no take in the project references it anymore
-  bool stillUsed = false;
-  int nTr = CountTracks(proj);
-  for (int ti = 0; ti < nTr && !stillUsed; ++ti) {
-    MediaTrack* tr = GetTrack(proj, ti);
-    int nIt = tr ? CountTrackMediaItems(tr) : 0;
-    for (int ii = 0; ii < nIt && !stillUsed; ++ii) {
-      MediaItem* it = GetTrackMediaItem(tr, ii);
-      int nTk = it ? CountTakes(it) : 0;
-      for (int tk = 0; tk < nTk; ++tk) {
-        MediaItem_Take* t2 = GetTake(it, tk);
-        PCM_source* s2 = t2 ? (PCM_source*)GetSetMediaItemTakeInfo(t2, "P_SOURCE", nullptr) : nullptr;
-        if (s2) {
-          char p2[4096] = {};
-          GetMediaSourceFileName(s2, p2, sizeof(p2));
-          if (origPath == p2) {
-            stillUsed = true;
-            break;
+  // Full Undo (default): keep the original so REAPER can restore Recorded media.
+  // Save disk space: remove it only after the new source is fully written and
+  // attached. This intentionally makes Recorded media unrestorable.
+  if (!g_keepOriginal) {
+    bool stillUsed = false;
+    int nTr = CountTracks(proj);
+    for (int ti = 0; ti < nTr && !stillUsed; ++ti) {
+      MediaTrack* tr = GetTrack(proj, ti);
+      int nIt = tr ? CountTrackMediaItems(tr) : 0;
+      for (int ii = 0; ii < nIt && !stillUsed; ++ii) {
+        MediaItem* it = GetTrackMediaItem(tr, ii);
+        int nTk = it ? CountTakes(it) : 0;
+        for (int tk = 0; tk < nTk; ++tk) {
+          MediaItem_Take* t2 = GetTake(it, tk);
+          PCM_source* s2 = t2 ? (PCM_source*)GetSetMediaItemTakeInfo(t2, "P_SOURCE", nullptr) : nullptr;
+          if (s2) {
+            char p2[4096] = {};
+            GetMediaSourceFileName(s2, p2, sizeof(p2));
+            if (origPath == p2) {
+              stillUsed = true;
+              break;
+            }
           }
         }
       }
     }
-  }
-  if (!stillUsed) {
-    std::remove(origPath.c_str());
-    std::remove((origPath + ".reapeaks").c_str());
-    size_t sl = origPath.find_last_of("/\\");
-    if (sl != std::string::npos) {
-      std::string dir = origPath.substr(0, sl);
-      std::string fn = origPath.substr(sl + 1);
+    if (!stillUsed) {
+      std::remove(origPath.c_str());
+      std::remove((origPath + ".reapeaks").c_str());
+      size_t sl = origPath.find_last_of("/\\");
+      if (sl != std::string::npos) {
+        std::string dir = origPath.substr(0, sl);
+        std::string fn = origPath.substr(sl + 1);
 #ifdef _WIN32
-      std::remove((dir + "\\peaks\\" + fn + ".reapeaks").c_str());
+        std::remove((dir + "\\peaks\\" + fn + ".reapeaks").c_str());
 #else
-      std::remove((dir + "/peaks/" + fn + ".reapeaks").c_str());
+        std::remove((dir + "/peaks/" + fn + ".reapeaks").c_str());
 #endif
+      }
     }
   }
   return true;
@@ -566,6 +599,7 @@ static bool hasAnyCompatibleArmedTrack(ReaProject* proj) {
 }
 
 static void capturePunchSnapshot() {
+  loadSettings();
   g_snap = PunchSnapshot();
   g_snap.proj = EnumProjects(-1, nullptr, 0);
   g_snap.hwWriteFrame = g_writeFrame.load(std::memory_order_acquire);
@@ -631,9 +665,11 @@ static void capturePunchSnapshot() {
 }
 
 static void finalizePunch() {
+  loadSettings();
   if (!g_snap.proj || g_snap.tracks.empty()) return;
 
   bool anyChanged = false;
+  bool undoOpen = false;
   for (const auto& ts : g_snap.tracks) {
     int nItems = CountTrackMediaItems(ts.track);
     for (int ii = 0; ii < nItems; ++ii) {
@@ -644,7 +680,7 @@ static void finalizePunch() {
         int nTakes = CountTakes(item);
         for (int tk = 0; tk < nTakes; ++tk) {
           MediaItem_Take* take = GetTake(item, tk);
-          if (processNewTake(g_snap.proj, ts, item, take)) {
+          if (processNewTake(g_snap.proj, ts, item, take, &undoOpen)) {
             anyChanged = true;
           }
         }
@@ -652,6 +688,7 @@ static void finalizePunch() {
     }
   }
 
+  if (undoOpen) Undo_EndBlock("QuickPunch Finalize", -1);
   if (anyChanged) {
     UpdateArrange();
     MarkProjectDirty(g_snap.proj);
@@ -739,6 +776,51 @@ static void CALLBACK TimerProc(HWND, UINT, UINT_PTR, DWORD) {
   g_prevPlayState = curPlayState;
 }
 
+static void showLegacySettings() {
+  char buf[64] = {};
+  snprintf(buf, sizeof(buf), "%.2f", g_unlimitedFromPlay ? 0.0 : g_preSeconds);
+  if (!GetUserInputs("REAPER QuickPunch Settings", 1,
+                     "Max pre-record sec (0 = Unlimited from Play):", buf, sizeof(buf))) return;
+  double v = atof(buf);
+  if (v <= 0.0) {
+    g_unlimitedFromPlay = true;
+    SetExtState(EXT_SEC, EXT_KEY_UNLIMITED, "1", true);
+  } else {
+    if (v < 0.1) v = 0.1;
+    if (v > 300.0) v = 300.0;
+    g_preSeconds = v;
+    g_unlimitedFromPlay = false;
+    char out[64] = {};
+    snprintf(out, sizeof(out), "%.2f", g_preSeconds);
+    SetExtState(EXT_SEC, EXT_KEY_LEN, out, true);
+    SetExtState(EXT_SEC, EXT_KEY_UNLIMITED, "0", true);
+  }
+  RefreshToolbar2(0, g_cmdUnlimited);
+}
+
+static void openSettingsWindow() {
+  if (GetResourcePath && AddRemoveReaScript && Main_OnCommand) {
+    const char* resource = GetResourcePath();
+    if (resource && resource[0]) {
+      char scriptPath[4096] = {};
+#ifdef _WIN32
+      snprintf(scriptPath, sizeof(scriptPath),
+          "%s\\Scripts\\QuickPunch\\QuickPunch Settings.lua", resource);
+#else
+      snprintf(scriptPath, sizeof(scriptPath),
+          "%s/Scripts/QuickPunch/QuickPunch Settings.lua", resource);
+#endif
+      int cmd = AddRemoveReaScript(true, 0, scriptPath, true);
+      if (cmd > 0) {
+        Main_OnCommand(cmd, 0);
+        return;
+      }
+    }
+  }
+  // Keep length settings usable if the companion script is not installed.
+  showLegacySettings();
+}
+
 static bool OnCommand(int command, int flag) {
   if (command == g_cmdToggle) {
     g_enabled = !g_enabled;
@@ -753,26 +835,7 @@ static bool OnCommand(int command, int flag) {
     return true;
   }
   if (command == g_cmdSetLen) {
-    char buf[64] = {};
-    snprintf(buf, sizeof(buf), "%.2f", g_unlimitedFromPlay ? 0.0 : g_preSeconds);
-    if (GetUserInputs("REAPER QuickPunch Settings", 1,
-                      "Max pre-record sec (0 = Unlimited from Play):", buf, sizeof(buf))) {
-      double v = atof(buf);
-      if (v <= 0.0) {
-        g_unlimitedFromPlay = true;
-        SetExtState(EXT_SEC, EXT_KEY_UNLIMITED, "1", true);
-      } else {
-        if (v < 0.1) v = 0.1;
-        if (v > 300.0) v = 300.0;
-        g_preSeconds = v;
-        g_unlimitedFromPlay = false;
-        char out[64] = {};
-        snprintf(out, sizeof(out), "%.2f", g_preSeconds);
-        SetExtState(EXT_SEC, EXT_KEY_LEN, out, true);
-        SetExtState(EXT_SEC, EXT_KEY_UNLIMITED, "0", true);
-      }
-      RefreshToolbar2(0, g_cmdUnlimited);
-    }
+    openSettingsWindow();
     return true;
   }
   return false;
@@ -806,6 +869,7 @@ static void MenuHook(const char* menustr, HMENU menu, int flag) {
                    strcmp(menustr, "Main extensions") == 0);
   if (!isTarget) return;
 
+  loadSettings();
   if (flag == 0) {
     int cnt = GetMenuItemCount(menu);
     MENUITEMINFO sep = {sizeof(MENUITEMINFO)};
@@ -816,7 +880,7 @@ static void MenuHook(const char* menustr, HMENU menu, int flag) {
     HMENU sub = CreatePopupMenu();
     insertMenuItemHelper(sub, 0, "Enable QuickPunch", g_cmdToggle);
     insertMenuItemHelper(sub, 1, "Unlimited (from Play start)", g_cmdUnlimited);
-    insertMenuItemHelper(sub, 2, "Settings (max length)...", g_cmdSetLen);
+    insertMenuItemHelper(sub, 2, "Settings...", g_cmdSetLen);
 
     MENUITEMINFO subMii = {sizeof(MENUITEMINFO)};
     subMii.fMask = MIIM_TYPE | MIIM_SUBMENU;
@@ -849,21 +913,12 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int ReaperPluginEntry(
   g_gmem_attach = (gmem_attach_fn)rec->GetFunc("gmem_attach");
   g_gmem_read = (gmem_read_fn)rec->GetFunc("gmem_read");
 
-  const char* enStr = GetExtState(EXT_SEC, EXT_KEY_ENABLED);
-  if (enStr && enStr[0]) g_enabled = (strcmp(enStr, "0") != 0);
-  const char* unlimStr = GetExtState(EXT_SEC, EXT_KEY_UNLIMITED);
-  if (unlimStr && unlimStr[0]) g_unlimitedFromPlay = (strcmp(unlimStr, "0") != 0);
-  const char* lenStr = GetExtState(EXT_SEC, EXT_KEY_LEN);
-  if (lenStr && lenStr[0]) {
-    double v = atof(lenStr);
-    if (v >= 0.1 && v <= 300.0) g_preSeconds = v;
-  }
-
+  loadSettings();
   ensureRingCapacity(std::max(2, GetNumAudioInputs()));
 
   static custom_action_register_t actToggle = {0, "QUICKPUNCH_TOGGLE", "REAPER QuickPunch: Toggle", nullptr};
   static custom_action_register_t actUnlimited = {0, "QUICKPUNCH_UNLIMITED", "REAPER QuickPunch: Unlimited (from Play start)", nullptr};
-  static custom_action_register_t actSetLen = {0, "QUICKPUNCH_SETLEN", "REAPER QuickPunch: Settings (max length)...", nullptr};
+  static custom_action_register_t actSetLen = {0, "QUICKPUNCH_SETLEN", "REAPER QuickPunch: Settings...", nullptr};
   g_cmdToggle = rec->Register("custom_action", &actToggle);
   g_cmdUnlimited = rec->Register("custom_action", &actUnlimited);
   g_cmdSetLen = rec->Register("custom_action", &actSetLen);

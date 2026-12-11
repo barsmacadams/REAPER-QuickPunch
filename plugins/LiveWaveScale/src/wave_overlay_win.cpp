@@ -74,6 +74,7 @@ static double g_finalBestCorr = -2.0;
 static int g_finalTries = 0;
 static MediaItem* g_finalItem = nullptr;
 static std::vector<TimelineBin> g_finalBins;
+static char g_postRecordToken[64] = {};
 static bool g_logSessionStarted = false;
 static HWND g_overlayHwnd = nullptr;
 static HWND g_attachedTrackView = nullptr;
@@ -756,6 +757,26 @@ static void ensureOverlayAttached() {
 }
 } // namespace
 
+// Auto Strip Silence waits for this token instead of using a fixed delay.
+// ExtState is only a handoff between main-thread timers; no audio-thread I/O.
+static void beginPostRecordHandshake(double now) {
+  snprintf(g_postRecordToken, sizeof(g_postRecordToken), "%.6f", now);
+  if (!SetExtState) return;
+  SetExtState("LiveWaveScale", "recordToken", g_postRecordToken, false);
+  SetExtState("LiveWaveScale", "recordDone", "", false);
+}
+
+static void finishPostRecordHandshake() {
+  if (!SetExtState || !g_postRecordToken[0]) return;
+  SetExtState("LiveWaveScale", "recordDone", g_postRecordToken, false);
+  lwsLog(false, "post-record ready token=%s tries=%d",
+      g_postRecordToken, g_finalTries);
+}
+
+bool WaveOverlay_IsPostRecordPending() {
+  return g_finalActive;
+}
+
 void WaveOverlay_OnAudioBlockDouble(const double* const* chPtrs, int nch, int len, double srate, int playState) {
   if ((playState & 4) == 0 || !chPtrs || nch <= 0 || len <= 0 || srate < 8000.0) return;
 
@@ -793,6 +814,13 @@ void WaveOverlay_OnAudioBlockDouble(const double* const* chPtrs, int nch, int le
 }
 void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
   if (!enabled) {
+    if (g_finalActive) {
+      g_finalActive = false;
+      g_finalItem = nullptr;
+      g_finalBins.clear();
+      g_finalBins.shrink_to_fit();
+      finishPostRecordHandshake();
+    }
     g_wasRec = false;
     g_bins.clear();
     g_coarseBinCount = 0;
@@ -818,6 +846,7 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
     g_ringRead = g_ringWrite.load(std::memory_order_acquire);
     double editPos = GetCursorPosition ? GetCursorPosition() : -1.0;
     g_recStartPos = WaveOverlay_ResolveRecordStart(playPos, editPos);
+    beginPostRecordHandshake(now);
     snapshotArmedItems();
     g_lastRecPlayPos = playPos;
     loadAlignState();
@@ -856,8 +885,11 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
     g_finalBestCorr = -2.0;
     g_finalBinsBias = g_binsBias;
     g_finalItem = findFinishedItem(g_finalRecStart, g_finalStop, nullptr, nullptr);
-    g_finalTime = now + 0.30;  // items are repositioned ~0.1 s after stopping
+    // QuickPunch settles at +0.15 s. Three short passes keep the correlation
+    // check while allowing Auto Strip Silence to run at about +0.30 s.
+    g_finalTime = now + 0.20;
     g_finalActive = !g_finalBins.empty();
+    if (!g_finalActive) finishPostRecordHandshake();
     g_bins.clear();
     g_coarseBinCount = 0;
     g_audioDirty = false;
@@ -877,7 +909,7 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
   // following take is already in place from its first blocked frame.
   if (g_finalActive && now >= g_finalTime) {
     ++g_finalTries;
-    g_finalTime = now + 0.30;
+    g_finalTime = now + 0.05;
     double pos = 0.0, len = 0.0;
     bool valid = g_finalItem && itemInProject(g_finalItem) &&
                  itemMatchesPass(g_finalItem, g_finalRecStart, g_finalTail, &pos, &len);
@@ -920,6 +952,7 @@ void WaveOverlay_Tick(int playState, double playPos, bool enabled) {
       g_finalItem = nullptr;
       g_finalBins.clear();
       g_finalBins.shrink_to_fit();
+      finishPostRecordHandshake();
     }
   }
 

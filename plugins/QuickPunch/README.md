@@ -5,44 +5,48 @@
 ## Возможности
 - Буферизация аудио **с момента нажатия Play** (вытягивание левого края айтема влево до точки старта воспроизведения; при записи со стопа буфер не добавляется).
 - Нативная поддержка **FLAC** и **WAV** (24-bit).
-- Полная совместимость с **`Input FX`**:
-  - при включённом Input Monitoring + `JS: REAPER QuickPunch Input FX Tap` в конце цепочки `Input FX` буфер пишется **с обработкой**;
-  - без мониторинга или без JSFX-тапа используется аппаратный буфер входа.
-- Семпл-точное выравнивание стыка по форме волны (корреляция Пирсона + микро-кроссфейд) без заиканий.
-- **0% нагрузки** на аудиопоток, когда в проекте нет совместимых вооружённых аудиотреков.
-- Режим **`Unlimited (from Play start)`** (включён по умолчанию): записывает всё аудио с момента нажатия **Play** до нажатия **Record** без жёсткого лимита в секундах (до 600 сек на тейк), либо с настраиваемым ограничением длины.
-- Точное ограничение пре-ролла до позиции старта **Play** на таймлайне (край никогда не уедет левее точки запуска воспроизведения) и корректная работа при множественных врезках подряд за один проход Play.
-- **Один файл на диске и чистый Undo:** исходный временный файл без пре-ролла (и его `.reapeaks`) автоматически удаляется после успешной склейки, а в истории Undo остаётся только один шаг **`Recorded media`**.
-- Все пункты аккуратно сгруппированы в подменю **`REAPER QuickPunch >`** в меню `Options` и `Extensions`.
+- Полная совместимость с **`Input FX`**: при включённом Input Monitoring и `JS: REAPER QuickPunch Input FX Tap` в конце цепочки буфер пишется с обработкой; иначе используется аппаратный вход.
+- Семпл-точное выравнивание стыка по форме волны (корреляция Пирсона + микро-кроссфейд).
+- **0% нагрузки** на аудиопоток, когда нет совместимых вооружённых аудиотреков.
+- **`Unlimited (from Play start)`** по умолчанию или фиксированный предел `0.1–300` секунд.
+- Отдельный шаг **`QuickPunch Finalize`** в Undo History, совместимый с последующим Auto Strip Silence.
+- Настройки через **ReaImGui** (`Options → REAPER QuickPunch → Settings…`).
 
----
+## Режимы хранения файлов
+
+### Full Undo (по умолчанию)
+Сохраняются исходная запись и QuickPunch `-pre` файл. Полностью работают `Recorded media`, `QuickPunch Finalize` и отмена Strip Silence.
+
+### Save disk space
+После успешного создания и подключения `-pre` исходная запись удаляется, если её не использует другой take. На диске остаётся один файл. Undo Strip Silence продолжает работать, но возврат к **`Recorded media`** в этом режиме невозможен.
 
 ## Установка через ReaPack
 1. Подключите общий репозиторий набора (см. [главную страницу](../../README.md)).
-2. Откройте **`Extensions → ReaPack → Browse packages`** и введите `QuickPunch`. Появятся **2 пакета**:
-   - **`REAPER QuickPunch`** *(Extensions)* — **основной плагин (обязательно)**.
-   - **`REAPER QuickPunch Input FX Tap`** *(Effects)* — **опциональный JSFX**, нужен только если вы используете `Input FX` (например, `RX 11`, компрессор) и хотите, чтобы восстановленное аудио *до* нажатия Record тоже было с этими эффектами.
-3. Выделите нужные пакеты → ПКМ → **Install** → **Apply** → **перезапустите REAPER**.
+2. Откройте **`Extensions → ReaPack → Browse packages`** и найдите:
+   - **`REAPER QuickPunch`** — основной плагин и companion-скрипт `QuickPunch Settings.lua`;
+   - **`REAPER QuickPunch Input FX Tap`** — опциональный JSFX для записи преролла с Input FX.
+3. Выделите нужные пакеты → ПКМ → **Install** → **Apply** → перезапустите REAPER.
 
----
+Для окна Settings требуется **ReaImGui** (из стандартного репозитория ReaTeam Extensions).
 
 ## Ручная установка (macOS)
-1. Скопируйте `macos/reaper_quickpunch.dylib` в `~/Library/Application Support/REAPER/UserPlugins/` (и при необходимости `effects/QuickPunch_InputFX_Tap` в `~/Library/Application Support/REAPER/Effects/`).
-2. Выполните в Терминале:
+1. Скопируйте `macos/reaper_quickpunch.dylib` в `~/Library/Application Support/REAPER/UserPlugins/`.
+2. Скопируйте `scripts/QuickPunch Settings.lua` в `~/Library/Application Support/REAPER/Scripts/QuickPunch/`.
+3. При необходимости установите `effects/QuickPunch_InputFX_Tap` в `Effects/` и выполните:
    ```bash
    codesign -s - --force ~/Library/Application\ Support/REAPER/UserPlugins/reaper_quickpunch.dylib
    ```
-3. Перезапустите REAPER.
+4. Перезапустите REAPER.
 
 ## Ручная установка (Windows x64)
-1. Скопируйте готовый `windows/reaper_quickpunch-x64.dll` в `%APPDATA%\REAPER\UserPlugins\` (и при необходимости `effects\QuickPunch_InputFX_Tap` в `%APPDATA%\REAPER\Effects\`).
-2. Перезапустите REAPER.
+1. Скопируйте `windows/reaper_quickpunch-x64.dll` в `%APPDATA%\REAPER\UserPlugins\`.
+2. Скопируйте `scripts/QuickPunch Settings.lua` в `%APPDATA%\REAPER\Scripts\QuickPunch\`.
+3. Перезапустите REAPER.
 
----
+## Использование
+Меню **`Options → REAPER QuickPunch`**:
+- `Enable QuickPunch` — включает/выключает плагин;
+- `Unlimited (from Play start)` — переключает безлимитный преролл;
+- `Settings…` — открывает ReaImGui-окно с длиной преролла и режимом хранения.
 
-## Использование в REAPER
-- В меню **`Options`** (в самом низу) и **`Extensions`** доступно подменю **`REAPER QuickPunch >`**:
-  - `Enable QuickPunch` (вкл/выкл, включён по умолчанию)
-  - `Unlimited (from Play start)` (вкл/выкл, включён по умолчанию — пишет весь буфер с момента нажатия Play)
-  - `Settings (max length)...` (`0` = безлимитный режим от Play, либо `0.1–300` сек для фиксированного лимита)
-- **Как записывать:** нажмите **Play**, затем на лету нажмите **Record**, остановите запись и потяните левый край записанного айтема влево.
+Нажмите **Play**, затем на лету **Record**, остановите запись и потяните левый край айтема влево.

@@ -224,6 +224,8 @@ static void mockPCM_Source_BuildPeaks(PCM_source*, int) {}
 static void mockUpdateArrange() {}
 static void mockMarkProjectDirty(void*) {}
 static void mockUndo_OnStateChangeEx2(void*, const char*, int, int) {}
+static void mockUndo_BeginBlock() {}
+static void mockUndo_EndBlock(const char*, int) {}
 static void mockRefreshToolbar2(int, int) {}
 static void mockAddExtensionsMainMenu() {}
 static double mockTimePrecise() { return g_mockTime; }
@@ -233,6 +235,9 @@ static double mockGetMediaItemInfo_Value(void*, const char*) { return 0.0; }
 static const char* mockGetExtState(const char*, const char*) { return ""; }
 static void mockSetExtState(const char*, const char*, const char*, bool) {}
 static bool mockGetUserInputs(const char*, int, const char*, char*, int) { return false; }
+static const char* mockGetResourcePath() { return "/tmp/reaper-resource"; }
+static int mockAddRemoveReaScript(bool, int, const char*, bool) { return 45678; }
+static void mockMain_OnCommand(int, int) {}
 
 static const char* mockGmemAttach(const char* name) {
   static std::string prev;
@@ -287,6 +292,8 @@ static void* mockGetFunc(const char* name) {
   if (strcmp(name, "UpdateArrange") == 0) return (void*)mockUpdateArrange;
   if (strcmp(name, "MarkProjectDirty") == 0) return (void*)mockMarkProjectDirty;
   if (strcmp(name, "Undo_OnStateChangeEx2") == 0) return (void*)mockUndo_OnStateChangeEx2;
+  if (strcmp(name, "Undo_BeginBlock") == 0) return (void*)mockUndo_BeginBlock;
+  if (strcmp(name, "Undo_EndBlock") == 0) return (void*)mockUndo_EndBlock;
   if (strcmp(name, "RefreshToolbar2") == 0) return (void*)mockRefreshToolbar2;
   if (strcmp(name, "AddExtensionsMainMenu") == 0) return (void*)mockAddExtensionsMainMenu;
   if (strcmp(name, "time_precise") == 0) return (void*)mockTimePrecise;
@@ -296,6 +303,9 @@ static void* mockGetFunc(const char* name) {
   if (strcmp(name, "GetExtState") == 0) return (void*)mockGetExtState;
   if (strcmp(name, "SetExtState") == 0) return (void*)mockSetExtState;
   if (strcmp(name, "GetUserInputs") == 0) return (void*)mockGetUserInputs;
+  if (strcmp(name, "GetResourcePath") == 0) return (void*)mockGetResourcePath;
+  if (strcmp(name, "AddRemoveReaScript") == 0) return (void*)mockAddRemoveReaScript;
+  if (strcmp(name, "Main_OnCommand") == 0) return (void*)mockMain_OnCommand;
   if (strcmp(name, "gmem_attach") == 0) return (void*)mockGmemAttach;
   if (strcmp(name, "gmem_read") == 0) return (void*)mockGmemRead;
   return nullptr;

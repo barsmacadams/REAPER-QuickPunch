@@ -89,7 +89,7 @@ static void CALLBACK TimerProc(HWND, UINT, UINT_PTR, DWORD) {
   static int idleTicks = 0;
   static int lastPlayState = -1;
   bool isRec = (curPlayState & 4) != 0;
-  bool needsMaintenance = (g_enabled != g_hookRegistered);
+  bool needsMaintenance = (g_enabled != g_hookRegistered) || WaveOverlay_IsPostRecordPending();
   if (!isRec && curPlayState == lastPlayState && !needsMaintenance) {
     if (++idleTicks < 13) return;
   }

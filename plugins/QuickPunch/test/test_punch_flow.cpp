@@ -104,6 +104,11 @@ static std::string m_gmemName;
 static double m_hwBuf[48000];
 static int m_cmdToggle = 0, m_cmdUnlim = 0;
 static int m_nextCmd = 60000;
+static int m_undoBegin = 0, m_undoEnd = 0;
+static std::string m_undoLabel;
+static std::string m_keepOriginal = "1";
+static std::string m_settingsScript;
+static int m_settingsCommand = 0;
 
 static double* f_GetHwBuf(bool, int);
 static int f_RegHook(bool isAdd, audio_hook_register_t* reg) {
@@ -163,6 +168,11 @@ static void f_Peaks(PCM_source*, int) {}
 static void f_UpdArr() {}
 static void f_MarkDirty(ReaProject*) {}
 static void f_Undo(ReaProject*, const char*, int, int) {}
+static void f_UndoBegin() { ++m_undoBegin; }
+static void f_UndoEnd(const char* label, int) {
+  ++m_undoEnd;
+  m_undoLabel = label ? label : "";
+}
 static void f_RefTb(int, int) {}
 static void f_AddExtMenu() {}
 static double f_Time() { return m_time; }
@@ -172,9 +182,20 @@ static double f_GetItemInfoVal(MediaItem*, const char* k) {
   if (strcmp(k, "D_POSITION") == 0) return 3600.0 + 100.0; // far right so existing scenarios keep full preSec
   return 0.0;
 }
-static const char* f_GetExt(const char*, const char*) { return ""; }
+static const char* f_GetExt(const char*, const char* key) {
+  if (strcmp(key, "keep_original") == 0) return m_keepOriginal.c_str();
+  return "";
+}
 static void f_SetExt(const char*, const char*, const char*, bool) {}
 static bool f_UserIn(const char*, int, const char*, char*, int) { return false; }
+static const char* f_ResourcePath() { return "/tmp/reaper-resource"; }
+static int f_AddScript(bool, int, const char* path, bool) {
+  m_settingsScript = path ? path : "";
+  return 45678;
+}
+static void f_MainCommand(int command, int) {
+  if (command == 45678) m_settingsCommand = command;
+}
 static const char* f_GmemAttach(const char* n) {
   static std::string p; p = m_gmemName; m_gmemName = n ? n : ""; return p.c_str();
 }
@@ -221,6 +242,8 @@ static void* f_GetFunc(const char* n) {
   if (strcmp(n, "UpdateArrange") == 0) return (void*)f_UpdArr;
   if (strcmp(n, "MarkProjectDirty") == 0) return (void*)f_MarkDirty;
   if (strcmp(n, "Undo_OnStateChangeEx2") == 0) return (void*)f_Undo;
+  if (strcmp(n, "Undo_BeginBlock") == 0) return (void*)f_UndoBegin;
+  if (strcmp(n, "Undo_EndBlock") == 0) return (void*)f_UndoEnd;
   if (strcmp(n, "RefreshToolbar2") == 0) return (void*)f_RefTb;
   if (strcmp(n, "AddExtensionsMainMenu") == 0) return (void*)f_AddExtMenu;
   if (strcmp(n, "time_precise") == 0) return (void*)f_Time;
@@ -230,6 +253,9 @@ static void* f_GetFunc(const char* n) {
   if (strcmp(n, "GetExtState") == 0) return (void*)f_GetExt;
   if (strcmp(n, "SetExtState") == 0) return (void*)f_SetExt;
   if (strcmp(n, "GetUserInputs") == 0) return (void*)f_UserIn;
+  if (strcmp(n, "GetResourcePath") == 0) return (void*)f_ResourcePath;
+  if (strcmp(n, "AddRemoveReaScript") == 0) return (void*)f_AddScript;
+  if (strcmp(n, "Main_OnCommand") == 0) return (void*)f_MainCommand;
   if (strcmp(n, "gmem_attach") == 0) return (void*)f_GmemAttach;
   if (strcmp(n, "gmem_read") == 0) return (void*)f_GmemRead;
   return nullptr;
@@ -239,6 +265,9 @@ static void runPunchCycle(const char* recType, const char* recPath, double playD
   g_sinkPath.clear();
   g_sinkFourCC.clear();
   g_sinkFrames = 0;
+  m_undoBegin = 0;
+  m_undoEnd = 0;
+  m_undoLabel.clear();
   m_items = 0;
   m_startOffs = 0.0;
   m_src = new MockSource(recType, recPath, 1, 48000.0, 2.0);
@@ -267,6 +296,10 @@ int main() {
   reaper_plugin_info_t rec = {REAPER_PLUGIN_VERSION, (HWND)0x1, f_Reg, f_GetFunc};
   assert(ReaperPluginEntry(nullptr, &rec) == 1);
   assert(g_capturedTimer != nullptr);
+  OnCommand(g_cmdSetLen, 0);
+  assert(m_settingsCommand == 45678);
+  assert(m_settingsScript.find("Scripts/QuickPunch/QuickPunch Settings.lua") != std::string::npos);
+  printf("Settings action opens the ReaImGui companion: PASSED\n");
 
   for (int i = 0; i < 48000; ++i) m_hwBuf[i] = 0.55;
   g_audioHook.input_nch = 1;
@@ -281,13 +314,37 @@ int main() {
   // Scenario 1: Unlimited from Play (15s Play -> FLAC + Input FX Tap)
   g_unlimitedFromPlay = true;
   m_hasInputFX = true; m_hasTap = true;
+  FILE* original = fopen("/tmp/take1.flac", "wb");
+  assert(original != nullptr);
+  fputs("original must survive QuickPunch finalize", original);
+  fclose(original);
   runPunchCycle("FLAC", "/tmp/take1.flac", 6.0);
   assert(g_sinkPath == "/tmp/take1-pre.flac");
   assert(g_sinkFourCC == "calf");
   assert(g_sinkFrames == 8 * 48000); // 6s pre + 2s orig
   assert(std::abs(g_sinkFirstPre - 0.88) < 1e-6);
   assert(std::abs(m_startOffs - 6.0) < 1e-6);
-  printf("Scenario 1 (Unlimited from Play + FLAC + Input FX Tap): PASSED\n");
+  original = fopen("/tmp/take1.flac", "rb");
+  assert(original != nullptr); // undo must be able to restore this source
+  fclose(original);
+  assert(m_undoBegin == 1 && m_undoEnd == 1);
+  assert(m_undoLabel == "QuickPunch Finalize");
+  std::remove("/tmp/take1.flac");
+  printf("Scenario 1 (FLAC + Tap + undo step + original preserved): PASSED\n");
+
+  // Save disk space: delete the original only after -pre is attached.
+  m_keepOriginal = "0";
+  original = fopen("/tmp/take1-save.flac", "wb");
+  assert(original != nullptr);
+  fputs("delete in space-saving mode", original);
+  fclose(original);
+  runPunchCycle("FLAC", "/tmp/take1-save.flac", 6.0);
+  assert(g_sinkPath == "/tmp/take1-save-pre.flac");
+  original = fopen("/tmp/take1-save.flac", "rb");
+  assert(original == nullptr);
+  assert(m_undoBegin == 1 && m_undoEnd == 1);
+  m_keepOriginal = "1";
+  printf("Save disk space removes only the original: PASSED\n");
 
   // Scenario 2: Unlimited from Play (15s Play > 10s ring -> accumCopy preserves all 15s!)
   m_hasInputFX = true; m_hasTap = false;
@@ -313,16 +370,18 @@ int main() {
   assert(std::abs(m_startOffs - 1.5) < 1e-6);
   printf("Scenario 4 (Clamp to Play start 1.5s): PASSED\n");
 
-  // Scenario 5: Record from Stop -> 0s pre-record
+  // Scenario 5: Record from Stop -> 0s pre-record, no empty undo step
   runPunchCycle("FLAC", "/tmp/take5.flac", 0.0);
   assert(g_sinkPath.empty());
   assert(m_startOffs == 0.0);
-  printf("Scenario 5 (Record from Stop -> 0s): PASSED\n");
+  assert(m_undoBegin == 0 && m_undoEnd == 0);
+  printf("Scenario 5 (Record from Stop -> 0s + no empty undo): PASSED\n");
 
-  // Scenario 6: Unsupported format (AIFF) skipped
+  // Scenario 6: Unsupported format (AIFF) skipped, no empty undo step
   runPunchCycle("AIFF", "/tmp/take6.aiff", 4.0);
   assert(g_sinkPath.empty());
-  printf("Scenario 6 (Unsupported AIFF skipped): PASSED\n");
+  assert(m_undoBegin == 0 && m_undoEnd == 0);
+  printf("Scenario 6 (Unsupported AIFF + no empty undo): PASSED\n");
 
   // Scenario 7: Multi-punch in single Play (punch-out -> 2nd punch-in has NO silence pad)
   g_unlimitedFromPlay = true;
